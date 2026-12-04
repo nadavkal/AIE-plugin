@@ -9,14 +9,24 @@ class MockChannel:
         self.name = name
         self.posts = []  # (ticket_key, thread_id, text)
         self.replies = {}  # thread_id -> [text]
+        self.incoming = {}  # thread_id -> [text] not yet fetched
 
     def post(self, key, text, thread=None):
-        thread = thread or f"{self.name}-{next(_ids)}"
-        self.posts.append((key, thread, text))
-        return thread
+        """Returns the new message's id; with no thread it also names the new thread."""
+        msg = f"{self.name}:{key}:{next(_ids)}"
+        self.posts.append((key, thread or msg, text))
+        return msg
 
     def reply(self, thread, text):
         self.replies.setdefault(thread, []).append(text)
+
+    def human_says(self, thread, text):
+        """Test helper: a person answers in a thread (what fetch_replies will see)."""
+        self.incoming.setdefault(thread, []).append(text)
+
+    def fetch_replies(self, threads, own=()):
+        out = {th: self.incoming.pop(th) for th in threads if self.incoming.get(th)}
+        return out
 
 
 class MockJira(MockChannel):

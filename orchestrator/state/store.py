@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   jira_key TEXT PRIMARY KEY, priority TEXT, state TEXT, entered_at TEXT, reminded INTEGER,
   correlation_id TEXT, threads TEXT, rounds INTEGER, answered TEXT, scale TEXT, artifact_commit_sha TEXT);
 CREATE TABLE IF NOT EXISTS runs (jira_key TEXT PRIMARY KEY, pid INTEGER);
+CREATE TABLE IF NOT EXISTS own_posts (post_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS threads (thread_id TEXT PRIMARY KEY, jira_key TEXT, channel TEXT, round INTEGER);
 """
 COLS = "jira_key, priority, state, entered_at, reminded, correlation_id, threads, rounds, answered, scale"
@@ -45,6 +46,14 @@ class Store:
     def run_pid(self, key) -> int | None:
         row = self.db.execute("SELECT pid FROM runs WHERE jira_key=?", (key,)).fetchone()
         return row[0] if row else None
+
+    def add_own(self, post_id):
+        self.db.execute("INSERT OR IGNORE INTO own_posts VALUES (?)", (post_id,))
+        self.db.commit()
+
+    def own_ids(self) -> set:
+        """Last part of every message id the pipeline posted (comment id, ts, ...)."""
+        return {r[0].rsplit(":", 1)[-1] for r in self.db.execute("SELECT post_id FROM own_posts")}
 
     def waiting(self) -> list[Ticket]:
         rows = self.db.execute(f"SELECT {COLS} FROM tickets WHERE state=?", (S.WAITING_FOR_HUMAN.value,))

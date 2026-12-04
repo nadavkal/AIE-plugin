@@ -20,7 +20,8 @@ def ask(key, questions, adapters) -> dict:
     for n, q in enumerate(questions, 1):
         if not q.get("default"):
             raise ValueError(f"question has no recommended default: {q['text']}")
-        by_channel.setdefault(ROUTES.get(q.get("kind"), "jira"), []).append((n, q))
+        ch = ROUTES.get(q.get("kind"), "jira")
+        by_channel.setdefault(ch if ch in adapters else "jira", []).append((n, q))  # unconfigured channel: Jira
     # Numbers are global across channels, so "2. ..." in any thread means question 2.
     return {ch: adapters[ch].post(key, "\n".join(render([q], n) for n, q in nq)) for ch, nq in by_channel.items()}
 
