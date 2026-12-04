@@ -2,7 +2,7 @@
 Our own throwaway code, so running its tests on the host is fine. Exit 0 only if the ticket reaches
 GATE_B_EVAL with a repro that failed at base and passes after the fix.
 
-Usage: python -m bench.synthetic
+Usage: python -m bench.synthetic [--single]   (default: routed build)
 """
 import json
 import subprocess
@@ -47,10 +47,18 @@ def make_repo(root: Path) -> Path:
     return r
 
 
+def routing_summary(repo, key):
+    log = Path(repo, ".sdlc", key, "routing.jsonl")
+    if not log.exists():
+        return "routing: single Sonnet agent (no task log)"
+    rows = [json.loads(l) for l in log.read_text().splitlines()]
+    return "routing:\n" + "\n".join(f"  {r['task']:4} {r['model']:14} try {r['attempt']} {r['result']:12} {(r['why'] or '')[:90]}" for r in rows)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         repo = make_repo(Path(tmp))
-        c = pipeline.Ctx(Store(), mock_adapters({"TXT-1": ISSUE}), repo,
+        c = pipeline.Ctx(Store(), mock_adapters({"TXT-1": ISSUE}), repo, routed="--single" not in sys.argv,
                          test_cmd=f"{sys.executable} -m pytest -q -p no:cacheprovider", budget_usd=1.5)
         t = pipeline.ticket_ready(c, "TXT-1")
         print("after Gate A:", t.state.value)
@@ -62,6 +70,7 @@ def main():
         diff = runner.git(repo, "diff", "--stat", f"main..{runner.branch('TXT-1')}", check=False)
         print("final:", t.state.value, "| records:", status, f"| agent cost ${sum(c.costs):.2f}")
         print(diff)
+        print(routing_summary(repo, "TXT-1"))
         ok = t.state == S.GATE_B_EVAL and status == {"repro.json": "failing", "verify.json": "passing"}
         runner.remove_worktree(repo, "TXT-1")
     sys.exit(0 if ok else "FAIL: synthetic bug did not reach GATE_B_EVAL with a verified fix")

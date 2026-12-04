@@ -1,0 +1,208 @@
+"""Routed build: split the plan into atomic tasks and run each on the cheapest model that does it well.
+
+For each task, in order: a fresh agent on the task's start rung makes the change; the runner keeps it
+only if the diff stays inside the task's files, the task's check passes, and a strong Claude reviewer
+says PASS. Otherwise the attempt is discarded: one retry with the reason on the same model, then the
+next rung up. A gateway error skips that model. Accepted tasks are committed one by one, so a failed
+attempt never undoes earlier work. Every attempt is logged to .sdlc/<KEY>/routing.jsonl.
+"""
+import json
+import shlex
+from datetime import datetime, timezone
+from pathlib import Path
+
+from orchestrator import llm, models, runner
+from orchestrator.policy import is_protected, is_test, load
+from orchestrator.repro import record
+from orchestrator.state.machine import S, fire
+
+MAX_TASKS = 6
+TOOLS_WORK = ["Read", "Glob", "Grep", "Edit", "Write", "Bash"]
+TYPES = {"add-test", "edit-code", "doc-update", "rename-refactor", "new-module", "debug-failure"}
+SAFE_ARGS = __import__("re").compile(r"[^;&|`$<>(){}\\\n\r]*")
+
+SPLIT = """You are splitting the plan for ticket {key} into the smallest atomic tasks. Read .sdlc/{key}/intent.md,
+.sdlc/{key}/plan.md and the code it names. Change nothing.
+Each task is one change that a small model can make on its own, in 1-3 files, with a test that proves it:
+- type: one of add-test, edit-code, doc-update, rename-refactor, new-module, debug-failure
+- tags: "security", "production" or "money" if the task touches auth, secrets, deploy/prod config or payments
+- files: every repo-relative file the task may touch, and no others
+- check: arguments for {run} (test selection only) that FAIL now and pass only when the task is done.
+  Use the same test runner syntax as this command: {run} {example}
+{repro_note}At most {max} tasks, in an order where each check can pass once its own task is done.
+End your reply with JSON only:
+{{"tasks": [{{"id": "t1", "goal": "...", "type": "edit-code", "tags": [], "files": ["..."], "check": "..."}}]}}"""
+
+WORK = """Goal: {goal}
+Files you may change: {files}
+Check that must pass when you are done: {run} {check}
+Rules: change only the files above; the only shell command you may run is {run} <test args>; do not touch .sdlc/;
+make the smallest correct change, correct in general and not only for the check.{prev}
+End your reply with JSON only: {{"status": "done"}} or {{"status": "blocked", "why": "<reason>"}}"""
+
+REVIEW = """You review one atomic code change in an automated pipeline. Be strict.
+PASS only if the diff does exactly the goal, is correct in general (not just for the check's inputs),
+special-cases nothing to make a test pass, changes nothing unrelated, and leaves no debug code.
+Reply with JSON only: {"verdict": "PASS" or "FAIL", "reasons": ["..."]}"""
+
+
+def default_review(goal, files, diff, check_tail):
+    out, cost = llm.ask_json(REVIEW, f"GOAL: {goal}\nFILES: {', '.join(files)}\nCHECK OUTPUT (passed):\n{check_tail[-800:]}\n\nDIFF:\n{diff[:30000]}",
+                             model=models.config()["reviewer"], budget_usd=1.0)
+    return out.get("verdict") == "PASS", out.get("reasons") or [], cost
+
+
+def validate(tasks, repo) -> list[str]:
+    """Problems with a task list; empty means usable."""
+    if not isinstance(tasks, list) or not 1 <= len(tasks) <= MAX_TASKS:
+        return [f"need 1-{MAX_TASKS} tasks"]
+    probs, ids = [], set()
+    protected = load(repo)["protected"]
+    for t in tasks:
+        tid = t.get("id")
+        if not tid or tid in ids:
+            probs.append(f"bad or duplicate id {tid!r}")
+        ids.add(tid)
+        if t.get("type") not in TYPES:
+            probs.append(f"{tid}: unknown type {t.get('type')!r}")
+        files = t.get("files")
+        if not isinstance(files, list) or not files or not all(isinstance(f, str) for f in files):
+            probs.append(f"{tid}: files must be a non-empty list")
+            continue
+        for f in files:
+            if f.startswith(("/", "~")) or ".." in Path(f).parts or f.startswith(".sdlc"):
+                probs.append(f"{tid}: file outside the repo or pipeline state: {f}")
+            elif is_protected(f, protected):
+                probs.append(f"{tid}: protected path {f} needs a human")
+        chk = t.get("check")
+        if not isinstance(chk, str) or not chk.strip() or not SAFE_ARGS.fullmatch(chk):
+            probs.append(f"{tid}: check must be plain test arguments")
+    return probs
+
+
+def build(c, t):
+    from orchestrator.build import _prepare, _repro_files, _sync_back  # shared helpers
+    wt = _prepare(c, t)
+    start = runner.git(wt, "rev-parse", "HEAD").strip()
+    log = Path(c.repo, ".sdlc", t.key, "routing.jsonl")
+    repro_rec = json.loads(Path(c.repo, ".sdlc", t.key, "repro.json").read_text()) if t.scale == "bug" else None
+    repro_args = shlex.join(repro_rec["cmd"][1:]) if repro_rec else ""
+    note = (f"The committed repro test must pass once all tasks are done ({runner.RUN_TESTS} {repro_args}); "
+            "never change it.\n") if repro_rec else ""
+
+    def reject(why):
+        runner.git(wt, "reset", "-q", "--hard", start)
+        runner.git(wt, "clean", "-qfd")
+        c.adapters["jira"].post(t.key, "Build rejected: " + why)
+        return t
+
+    def cancelled():
+        now = c.store.get(t.key)
+        return now is None or now.state != S.BUILDING
+
+    reason = ""
+    example = repro_args or "<test file>"
+    for split_round in (1, 2):
+        res = c.agent(wt, SPLIT.format(key=t.key, run=runner.RUN_TESTS, repro_note=note, max=MAX_TASKS, example=example) + reason,
+                      tools=["Read", "Glob", "Grep"], model="sonnet", budget_usd=c.budget_usd)
+        c.costs.append(res["cost"] or 0.0)
+        tasks = (res["out"] or {}).get("tasks")
+        probs = validate(tasks, c.repo)
+        if probs:
+            return reject("task split unusable: " + "; ".join(probs))
+        Path(c.repo, ".sdlc", t.key, "tasks.json").write_text(json.dumps(tasks, indent=2))
+        repro_files = _repro_files(wt)
+        vacuous = None
+        for task in tasks:
+            # add-test: the test does not exist yet, and some runners exit 0 on "no tests" (sympy's bin/test);
+            # the reviewer sees the check output and rejects a run of zero tests
+            if task["type"] != "add-test" and runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd)[0] == 0:
+                vacuous = task  # passes before the change: proves nothing (often selects no tests)
+                break
+            model, tags, prev, done = models.start(task["type"], task.get("tags", [])), task.get("tags", []), "", False
+            while model and not done:
+                for attempt in (1, 2):
+                    if cancelled():
+                        return c.store.get(t.key)
+                    prompt = WORK.format(goal=task["goal"], files=", ".join(task["files"]), run=runner.RUN_TESTS,
+                                         check=task["check"], prev=prev)
+                    r = c.agent(wt, prompt, tools=TOOLS_WORK, model=model, budget_usd=c.budget_usd,
+                                timeout=600 if model.startswith("gw:") else 1200,
+                                on_start=lambda pid: c.store.set_run(t.key, pid))
+                    c.store.set_run(t.key, None)
+                    c.costs.append(r["cost"] or 0.0)
+                    entry = {"task": task["id"], "type": task["type"], "model": model, "attempt": attempt, "cost": r["cost"]}
+                    if cancelled():
+                        return c.store.get(t.key)
+                    if r.get("routing_fail"):
+                        _log(log, entry, "routing_fail", r["text"][-200:])
+                        runner.discard(wt)
+                        break  # model unusable: next rung, no retry
+                    files = runner.changed(wt)
+                    bad = [f for f in files if f not in task["files"]] + [f for f in files if f in repro_files]
+                    result, why = None, ""
+                    if (r["out"] or {}).get("status") != "done":
+                        result, why = "blocked", (r["out"] or {}).get("why") or r["text"][-300:]
+                    elif not files:
+                        result, why = "no_change", "no file changed"
+                    elif bad:
+                        result, why = "scope", "changed files outside the task (or the repro test): " + ", ".join(bad)
+                    else:
+                        rc, tail = runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd)
+                        if rc != 0:
+                            result, why = "check_fail", "the check failed:\n" + tail[-800:]
+                        else:
+                            diff = runner.git(wt, "diff", "HEAD") + "".join(
+                                f"\n+++ new file {f}\n" + Path(wt, f).read_text(errors="replace") for f in files
+                                if f not in runner.git(wt, "diff", "--name-only", "HEAD").split())
+                            ok, reasons, rc_cost = c.review(task["goal"], task["files"], diff, tail)
+                            c.costs.append(rc_cost or 0.0)
+                            if not ok:
+                                result, why = "review_fail", "a reviewer rejected it: " + "; ".join(reasons)
+                    if result:
+                        _log(log, entry, result, why[:500])
+                        runner.discard(wt)
+                        prev = f"\nA previous attempt was rejected ({result}): {why[:800]}"
+                        continue
+                    runner.commit(wt, f"task {task['id']}: {task['goal'][:60]} [{model}]")
+                    _log(log, entry, "pass", "")
+                    done = True
+                    break
+                if not done:
+                    model = models.next_rung(model, tags)
+            if not done:
+                return reject(f"task {task['id']} ({task['goal'][:80]}) failed on every model it could use")
+        if vacuous is None:
+            break
+        _log(log, {"task": vacuous["id"], "type": vacuous["type"], "model": "-", "attempt": 0, "cost": None},
+             "vacuous_check", vacuous["check"])
+        runner.git(wt, "reset", "-q", "--hard", start)
+        runner.git(wt, "clean", "-qfd")
+        reason = (f"\n\nA previous split was rejected: task {vacuous['id']}'s check `{vacuous['check']}` already passes "
+                  "before any change, so it proves nothing (it may select no tests). Every check must fail now and "
+                  "pass only after its task.")
+    else:
+        return reject("every task split had a check that passes before the change")
+
+    changed_all = runner.git(wt, "diff", "--name-only", start, "HEAD").split()
+    if repro_rec and all(is_test(f) or f.endswith("conftest.py") for f in changed_all):
+        return reject("a bug fix must change app code, not only tests")
+    for task in tasks:  # later tasks must not have broken earlier ones
+        if runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd)[0] != 0:
+            return reject(f"task {task['id']}'s check fails after all tasks")
+    if repro_rec:
+        runner.write_wrapper(wt, c.test_cmd)
+        v = record(t.key, repro_rec["cmd"], root=wt, name="verify.json")
+        _sync_back(c, wt, t.key, "verify.json")
+        if v["status"] != "passing":
+            return reject(f"repro test still {v['status']}")
+    sha = runner.git(wt, "rev-parse", "HEAD").strip()
+    fire(t, "pr_opened")
+    c.adapters["jira"].post(t.key, f"Build done in {len(tasks)} routed tasks: {sha[:10]} on {runner.branch(t.key)}. Gate B next.")
+    c.store.put(t)
+    return t
+
+
+def _log(path, entry, result, why):
+    with open(path, "a") as f:
+        f.write(json.dumps({**entry, "result": result, "why": why, "at": datetime.now(timezone.utc).isoformat()}) + "\n")

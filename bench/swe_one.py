@@ -6,7 +6,7 @@ The repo is rebuilt from the image's /testbed with no git history, so no later c
 Grading follows the SWE-bench recipe: reset the test files, apply the hidden test patch, run
 FAIL_TO_PASS and the file's PASS_TO_PASS tests.
 
-Usage: python -m bench.swe_one bench/data/swe_sympy-18698.json
+Usage: python -m bench.swe_one bench/data/swe_sympy-18698.json [--single]
 n=1: this proves the plumbing works, not a resolve rate.
 """
 import json
@@ -70,7 +70,8 @@ def main():
         root = Path(tmp)
         repo = base_repo(inst, root)
         issue = {"summary": inst["underspecified"].split(".")[0][:120], "description": inst["underspecified"], "type": "Bug"}
-        c = pipeline.Ctx(Store(), mock_adapters({KEY: issue}), repo, test_cmd=test_cmd(inst["image"]), budget_usd=2.0)
+        c = pipeline.Ctx(Store(), mock_adapters({KEY: issue}), repo, test_cmd=test_cmd(inst["image"]), budget_usd=2.0,
+                         routed="--single" not in sys.argv)
         judge_cost = 0.0
         t = pipeline.ticket_ready(c, KEY)
         for _ in range(6):
@@ -85,6 +86,8 @@ def main():
         clar = repo / ".sdlc" / KEY / "clarifications.md"
         if clar.exists():
             print(clar.read_text()[:1500])
+        from bench.synthetic import routing_summary
+        print(routing_summary(repo, KEY))
         print("final state:", t.state.value, f"| agent ${sum(c.costs):.2f} + reporter sim ${judge_cost:.2f} (judge calls not counted)")
         if t.state != S.GATE_B_EVAL:
             sys.exit("NOT BUILT")

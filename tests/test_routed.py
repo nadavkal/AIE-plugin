@@ -1,0 +1,180 @@
+import json
+import sys
+from pathlib import Path
+
+from orchestrator import build, models, pipeline, routed, runner
+from orchestrator.adapters.mock import mock_adapters
+from orchestrator.state.machine import S
+from orchestrator.state.store import Store
+from tests.test_build import CLEAR, ISSUES, REPRO_TEST, git, repo  # noqa: F401  (repo is a fixture)
+
+GOOD = "def add(a, b):\n    return a + b\n"
+WRONG = "def add(a, b):\n    return a * b\n"
+TASK = {"id": "t1", "goal": "make add return the sum", "type": "edit-code", "tags": [], "files": ["calc.py"],
+        "check": "tests/test_add.py"}
+
+
+def fake(worker, tasks=None):
+    """Fake agent for every phase. worker(model, wt) does the task and returns its reply dict."""
+    seen = []
+
+    def run(wt, prompt, *, tools, model="sonnet", **kw):
+        wt = Path(wt)
+        if "regression test" in prompt:
+            (wt / "tests" / "test_add.py").write_text(REPRO_TEST)
+            return {"out": {"status": "reproduced", "test_args": "tests/test_add.py"}, "text": "", "cost": 0.0}
+        if "You are planning" in prompt:
+            return {"out": {"plan": "fix add"}, "text": "", "cost": 0.0}
+        if "smallest atomic tasks" in prompt:
+            assert "Edit" not in tools
+            return {"out": {"tasks": tasks or [TASK]}, "text": "", "cost": 0.0}
+        seen.append(model)
+        return {"text": "", "cost": 0.0, **worker(model, wt)}
+    run.seen = seen
+    return run
+
+
+def ctx(repo, agent, review=None):
+    ok = review or (lambda *a: (True, [], 0.0))
+    return pipeline.Ctx(Store(repo.parent / "r.db"), mock_adapters(ISSUES), repo, CLEAR, agent=agent,
+                        test_cmd=f"{sys.executable} -m pytest -q -p no:cacheprovider", review=ok)
+
+
+def write(wt, name, body):
+    (wt / name).parent.mkdir(parents=True, exist_ok=True)
+    (wt / name).write_text(body)
+
+
+def log(repo):
+    return [json.loads(l) for l in (repo / ".sdlc" / "B-1" / "routing.jsonl").read_text().splitlines()]
+
+
+def run_bug(c):
+    pipeline.ticket_ready(c, "B-1")
+    return build.drive(c, "B-1")
+
+
+def test_cheapest_model_does_it(repo):
+    def worker(model, wt):
+        write(wt, "calc.py", GOOD)
+        return {"out": {"status": "done"}}
+    a = fake(worker)
+    t = run_bug(ctx(repo, a))
+    assert t.state == S.GATE_B_EVAL and a.seen == ["gw:glm5.3"]
+    assert [(e["model"], e["result"]) for e in log(repo)] == [("gw:glm5.3", "pass")]
+    assert git(repo, "log", "-1", "--format=%s", runner.branch("B-1")).startswith("task t1:")
+
+
+def test_escalates_after_two_failures_per_rung(repo):
+    def worker(model, wt):
+        write(wt, "calc.py", GOOD if model == "haiku" else WRONG)
+        return {"out": {"status": "done"}}
+    a = fake(worker)
+    assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
+    assert a.seen == ["gw:glm5.3", "gw:glm5.3", "gw:qwen3.8", "gw:qwen3.8", "haiku"]
+    assert [e["result"] for e in log(repo)] == ["check_fail"] * 4 + ["pass"]
+
+
+def test_unreachable_model_is_skipped_without_retry(repo):
+    def worker(model, wt):
+        if model == "gw:glm5.3":
+            return {"out": None, "routing_fail": True, "text": "API Error: 404 model_not_found"}
+        write(wt, "calc.py", GOOD)
+        return {"out": {"status": "done"}}
+    a = fake(worker)
+    assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
+    assert a.seen == ["gw:glm5.3", "gw:qwen3.8"]
+
+
+def test_out_of_scope_edit_is_discarded(repo):
+    def worker(model, wt):
+        write(wt, "calc.py", GOOD)
+        if model.startswith("gw:"):
+            write(wt, "other.py", "x = 1\n")
+        return {"out": {"status": "done"}}
+    run_bug(ctx(repo, fake(worker)))
+    assert log(repo)[0]["result"] == "scope" and log(repo)[-1] == {**log(repo)[-1], "model": "haiku", "result": "pass"}
+    assert "other.py" not in git(repo, "ls-tree", "-r", "--name-only", runner.branch("B-1")).split()
+
+
+def test_review_fail_escalates_even_when_check_passes(repo):
+    def worker(model, wt):
+        write(wt, "calc.py", GOOD)
+        return {"out": {"status": "done"}}
+    calls = []
+
+    def review_by_model(goal, files, diff, tail):
+        calls.append(1)
+        return (len(calls) >= 3, ["hard-codes 5"], 0.0)
+    run_bug(ctx(repo, fake(worker), review_by_model))
+    assert [e["result"] for e in log(repo)] == ["review_fail", "review_fail", "pass"]
+    assert "hard-codes 5" in json.dumps(log(repo)[0])
+
+
+def test_sensitive_task_never_goes_to_the_gateway(repo):
+    def worker(model, wt):
+        write(wt, "calc.py", GOOD)
+        return {"out": {"status": "done"}}
+    a = fake(worker, [{**TASK, "tags": ["money"]}])
+    assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
+    assert a.seen == ["opus"]
+    assert models.next_rung("haiku", ["money"]) == "sonnet" and models.next_rung("opus", ["money"]) is None
+
+
+def test_bad_task_split_is_rejected(repo):
+    a = fake(lambda m, wt: {"out": {"status": "done"}}, [{**TASK, "files": ["auth/login.py"]}])
+    c = ctx(repo, a)
+    t = run_bug(c)
+    assert t.state == S.BUILDING and "protected path auth/login.py" in c.adapters["jira"].posts[-1][2]
+    assert a.seen == []
+
+
+def test_validate_catches_shell_in_checks_and_escapes():
+    bad = [{**TASK, "check": "tests; rm -rf /"}, {**TASK, "id": "t2", "files": ["../x.py"]},
+           {**TASK, "id": "t3", "files": [".sdlc/x"]}, {**TASK, "id": "t1"}]
+    probs = " | ".join(routed.validate(bad, "/nonexistent"))
+    for want in ("check must be plain", "outside the repo", "duplicate id"):
+        assert want in probs
+    assert routed.validate([TASK], "/nonexistent") == []
+
+
+def test_every_rung_failing_rejects_the_build(repo):
+    a = fake(lambda m, wt: (write(wt, "calc.py", WRONG), {"out": {"status": "done"}})[1])
+    c = ctx(repo, a)
+    t = run_bug(c)
+    assert t.state == S.BUILDING and "failed on every model" in c.adapters["jira"].posts[-1][2]
+    assert a.seen == ["gw:glm5.3"] * 2 + ["gw:qwen3.8"] * 2 + ["haiku"] * 2 + ["sonnet"] * 2 + ["opus"] * 2
+    assert runner.changed(runner.worktree_path(repo, "B-1")) == []
+
+
+def test_vacuous_check_triggers_one_resplit(repo):
+    splits = []
+
+    def run(wt, prompt, *, tools, model="sonnet", **kw):
+        if "smallest atomic tasks" in prompt:
+            splits.append("A previous split was rejected" in prompt)
+            check = "tests/test_other.py" if len(splits) == 1 else "tests/test_add.py"  # first one already passes
+            return {"out": {"tasks": [{**TASK, "check": check}]}, "text": "", "cost": 0.0}
+        return fake(lambda m, w: (write(w, "calc.py", GOOD), {"out": {"status": "done"}})[1])(wt, prompt, tools=tools, model=model)
+
+    assert run_bug(ctx(repo, run)).state == S.GATE_B_EVAL
+    assert splits == [False, True]
+    assert [e["result"] for e in log(repo)] == ["vacuous_check", "pass"]
+
+
+def test_two_vacuous_splits_reject_the_build(repo):
+    a = fake(lambda m, wt: {"out": {"status": "done"}}, [{**TASK, "check": "tests/test_other.py"}])
+    c = ctx(repo, a)
+    t = run_bug(c)
+    assert t.state == S.BUILDING and "passes before the change" in c.adapters["jira"].posts[-1][2] and a.seen == []
+
+
+def test_add_test_task_is_exempt_from_fail_first(repo):
+    t_add = {"id": "t1", "goal": "add a test", "type": "add-test", "tags": [], "files": ["tests/test_more.py"],
+             "check": "tests/test_other.py"}  # passes before: allowed for add-test
+    t_fix = {**TASK, "id": "t2"}
+
+    a = fake(lambda m, wt: (write(wt, "tests/test_more.py", "def test_more():\n    assert 1\n") if not (wt / "tests/test_more.py").exists() else write(wt, "calc.py", GOOD), {"out": {"status": "done"}})[1],
+             [t_add, t_fix])
+    assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
+    assert [e["result"] for e in log(repo)] == ["pass", "pass"]

@@ -45,7 +45,7 @@ def create_worktree(repo, key, test_cmd) -> Path:
     exclude.parent.mkdir(exist_ok=True)
     if ".sdlc/" not in (exclude.read_text() if exclude.exists() else ""):
         with open(exclude, "a") as f:
-            f.write("\n.sdlc/\n")
+            f.write("\n.sdlc/\n__pycache__/\n*.pyc\n")  # test runs leave bytecode; never commit it
     write_wrapper(wt, test_cmd)
     return wt
 
@@ -55,7 +55,8 @@ def write_wrapper(wt, test_cmd):
     that rewrote the wrapper cannot fake the repro or verify records."""
     wrapper = Path(wt, ".sdlc", "run-tests")
     wrapper.parent.mkdir(exist_ok=True)
-    wrapper.write_text(f'#!/bin/sh\nexec {test_cmd} "$@"\n')
+    # env -i: tests the agent wrote never see the agent's environment (gateway token, API keys)
+    wrapper.write_text(f'#!/bin/sh\nexec env -i PATH="$PATH" HOME="$HOME" PYTHONDONTWRITEBYTECODE=1 {test_cmd} "$@"\n')
     wrapper.chmod(0o755)
 
 
@@ -84,35 +85,63 @@ def commit(wt, message) -> str:
     return git(wt, "rev-parse", "HEAD").strip()
 
 
-def run_agent(wt, prompt, *, tools, budget_usd=2.0, timeout=1800, on_start=None) -> dict:
-    """One headless Claude run in the worktree. Returns {"out": parsed final JSON or None, "text", "cost"}."""
+GATEWAY_FAIL = re.compile(r"model_not_found|unrecognized_model|unknown model|ECONNREFUSED|API Error:?\s*(401|403|404)\b", re.I)
+
+
+def run_agent(wt, prompt, *, tools, model=MODEL, budget_usd=2.0, timeout=1800, max_turns=40, on_start=None) -> dict:
+    """One headless Claude Code run in the worktree, on a Claude model or (name "gw:<id>") a 9Router model.
+    Returns {"out": final JSON or None, "text", "cost": USD or None, "routing_fail": bool, "model"}."""
+    from orchestrator import models  # late import: models reads routing.json
+    m = models.resolve(model)
     allowed = [t for t in tools if t != "Bash"] + ([f"Bash({RUN_TESTS}:*)"] if "Bash" in tools else [])
-    cmd = ["claude", "-p", "--model", MODEL, "--output-format", "json", "--plugin-dir", str(PLUGIN_ROOT),
-           "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
-           "--permission-mode", "acceptEdits", "--tools", *tools, "--allowedTools", *allowed,
-           "--max-budget-usd", str(budget_usd)]
-    env = {**os.environ, "AIE_SANDBOX": "1"}  # turns on hooks/sandbox_guard.py for this run only
+    cmd = ["claude", "-p", "--model", m["model"], "--output-format", "json", "--plugin-dir", str(PLUGIN_ROOT),
+           "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--max-turns", str(max_turns),
+           "--permission-mode", "acceptEdits", "--tools", *tools, "--allowedTools", *allowed]
+    key = None
+    if m["backend"] == "gateway":
+        key = models.gateway_key()
+        env = {k: os.environ[k] for k in ("HOME", "USER", "PATH", "TMPDIR", "LANG") if k in os.environ}
+        env.update(ANTHROPIC_BASE_URL=m["gateway"], ANTHROPIC_AUTH_TOKEN=key, ANTHROPIC_API_KEY="",
+                   CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY="1", CLAUDE_CODE_GATEWAY_HINT_HEADERS="1")
+        # --max-budget-usd assumes Claude prices; max turns + timeout cap gateway runs instead
+    else:
+        env = dict(os.environ)
+        cmd += ["--max-budget-usd", str(budget_usd)]
+    env["AIE_SANDBOX"] = "1"  # turns on hooks/sandbox_guard.py for this run only
     p = subprocess.Popen(cmd, cwd=wt, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          text=True, start_new_session=True, env=env)
     if on_start:
         on_start(p.pid)
+    redact = (lambda t: t.replace(key, "[redacted]")) if key else (lambda t: t)
+    base = {"out": None, "cost": None, "routing_fail": False, "model": model}
     try:
         stdout, stderr = p.communicate(prompt, timeout=timeout)
     except subprocess.TimeoutExpired:
         kill(p.pid)
         p.communicate()
-        return {"out": None, "text": f"timed out after {timeout}s", "cost": 0.0}
+        return {**base, "text": f"timed out after {timeout}s"}
     try:
         res = json.loads(stdout)
     except json.JSONDecodeError:
-        return {"out": None, "text": f"exit {p.returncode}: {(stdout + stderr)[-500:]}", "cost": 0.0}
-    text = res.get("result") or ""
+        text = redact((stdout + stderr)[-500:])
+        return {**base, "text": f"exit {p.returncode}: {text}", "routing_fail": bool(GATEWAY_FAIL.search(text))}
+    text = redact(res.get("result") or "")
+    if res.get("is_error") and (res.get("api_error_status") in (401, 403, 404) or GATEWAY_FAIL.search(text)):
+        return {**base, "text": text, "routing_fail": True}
     found = re.findall(r"\{.*\}", text, re.S)
     try:
         out = json.loads(found[-1]) if found else None
     except json.JSONDecodeError:
         out = None
-    return {"out": out, "text": text, "cost": res.get("total_cost_usd", 0.0)}
+    u = res.get("usage") or {}
+    if m["backend"] == "claude":
+        cost = res.get("total_cost_usd")
+    elif m.get("in") is not None:
+        cost = (u.get("input_tokens", 0) * m["in"] + u.get("output_tokens", 0) * m["out"]) / 1e6
+    else:
+        cost = None  # subscription / combo model: no per-token price known
+    return {**base, "out": out, "text": text, "cost": cost,
+            "tokens": (u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0), u.get("output_tokens", 0))}
 
 
 def kill(pid):
@@ -122,6 +151,8 @@ def kill(pid):
         pass
 
 
-def run_tests(wt, args, test_cmd) -> int:
+def run_tests(wt, args, test_cmd) -> tuple[int, str]:
+    """Runner-side test run through a freshly written wrapper. Returns (exit code, output tail)."""
     write_wrapper(wt, test_cmd)
-    return subprocess.run([RUN_TESTS, *args], cwd=wt, capture_output=True, text=True).returncode
+    r = subprocess.run([RUN_TESTS, *args], cwd=wt, capture_output=True, text=True)
+    return r.returncode, (r.stdout + r.stderr)[-1500:]

@@ -56,7 +56,7 @@ CLEAR = lambda text, scale: ({"clear": True, "missing": [], "questions": []}, 0.
 
 def ctx(repo, fake, db="s.db"):
     return pipeline.Ctx(Store(repo.parent / db), mock_adapters(ISSUES), repo, CLEAR, agent=fake,
-                        test_cmd=f"{sys.executable} -m pytest -q -p no:cacheprovider")
+                        test_cmd=f"{sys.executable} -m pytest -q -p no:cacheprovider", routed=False)
 
 
 def git(repo, *a):

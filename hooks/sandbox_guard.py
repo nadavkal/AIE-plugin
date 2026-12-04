@@ -10,6 +10,7 @@ import re
 import sys
 from pathlib import Path
 
+SECRETS = re.compile(r"(^|/)(\.env(\..*)?|.*\.pem|.*\.key|id_[a-z0-9]+|\.netrc|\.npmrc|\.pypirc|credentials[^/]*|secrets?)(/|$)", re.I)
 ALLOWED_BASH = re.compile(r"\./\.sdlc/run-tests(?: [^;&|`$<>(){}\\\n\r]*)?")
 
 
@@ -26,6 +27,8 @@ def check(tool, inp, root: Path):
         full = (p if p.is_absolute() else root / p).resolve()
         if full != root and root not in full.parents:
             return f"{p} is outside the ticket worktree"
+        if SECRETS.search(full.relative_to(root).as_posix()):
+            return f"{p} looks like a secret; pipeline agents may not open it"
     return None
 
 

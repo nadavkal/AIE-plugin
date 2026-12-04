@@ -8,7 +8,7 @@ import shlex
 import shutil
 from pathlib import Path
 
-from orchestrator import pipeline, runner
+from orchestrator import pipeline, routed, runner
 from orchestrator.policy import is_protected, is_test, load
 from orchestrator.repro import record
 from orchestrator.state.machine import S, fire
@@ -51,7 +51,7 @@ def drive(c, key, max_steps=4):
         elif t.state == S.READY_FOR_PLAN and not Path(c.repo, ".sdlc", key, "plan.md").exists():
             t = plan(c, t)
         elif t.state == S.BUILDING:
-            t = build(c, t)
+            t = routed.build(c, t) if c.routed else build(c, t)
         if t.state == before:
             break
     return t
@@ -148,7 +148,7 @@ def build(c, t):
         _sync_back(c, wt, t.key, "verify.json")
         if v["status"] != "passing":
             problems.append(f"repro test still {v['status']}")
-    if not problems and out.get("test_args") and runner.run_tests(wt, shlex.split(out["test_args"]), c.test_cmd) != 0:
+    if not problems and out.get("test_args") and runner.run_tests(wt, shlex.split(out["test_args"]), c.test_cmd)[0] != 0:
         problems.append("existing tests the agent ran now fail")
     if problems:
         runner.discard(wt)

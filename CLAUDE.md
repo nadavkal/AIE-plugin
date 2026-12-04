@@ -12,11 +12,18 @@ Agentic SDLC pipeline from `docs/plan.md` (intent → spec → plan in `docs/`).
 - Slice 2: hydrator (`.sdlc/<KEY>/intent.md`, `clarifications.md`, `active.json`), event driver `orchestrator/pipeline.py` (ticket_ready / reply / tick, resumes from disk), 2-round question cap, `skills/sdlc-enrichment`.
 - Slice 3: per-ticket worktree runner (`orchestrator/runner.py`), repro → plan → build phases (`orchestrator/build.py`), `agents/verifier.md`, Jira-edit cancel. Live: `python3 -m bench.synthetic` (~$0.15), `python3 -m bench.swe_one bench/data/swe_sympy-18698.json` (Docker, ~$0.35; reaches Gate B, NOT resolved by the hidden test).
 
+- Model routing: `python3 -m orchestrator.models` lists every model (Claude, 9Router, OpenRouter via 9Router; prices where known). The build splits the plan into ≤6 atomic tasks (`orchestrator/routed.py`); each runs on the cheapest rung of `routing.json`'s ladder (gw:glm5.3 → gw:qwen3.8 → haiku → sonnet → opus) and is kept only if its diff stays in its files, its check fails before and passes after, and an Opus review says PASS; else one retry, then the next rung. Log: `.sdlc/<KEY>/routing.jsonl`. `security`/`production`/`money` tasks never use the gateway.
+- Connectors: Jira and Slack go through Claude Code's claude.ai connectors (`orchestrator/adapters/connectors.py`, one Haiku call per operation, one tool per call enforced by `hooks/connector_guard.py`); GitHub through `gh`. `pipeline.poll` replaces webhooks. Real runs: `python3 -m orchestrator.cli ready|poll|accept|edited`. Read-only live check: `python3 -m bench.connector_smoke <KEY>`.
+
 ## Deferred
-Webhook ingress and signatures, real PR on a remote, Gate B wiring after `GATE_B_EVAL`, parallel task worktrees, the agent itself in a container, code-simplifier agent, real Jira/Slack/observability connectors, `spec.md` drafting, artifact commits + SHA sync to Jira, Stage 6 monitor, agentic PR review and evals workflows, Gate B CI wrapper, a multi-instance resolve-rate benchmark.
+Live connector writes (waiting on a test issue/channel and approval), real PR on a remote, Gate B wiring after `GATE_B_EVAL`, parallel task worktrees, the agent itself in a container, code-simplifier agent, observability connectors, `spec.md` drafting, artifact commits + SHA sync to Jira, Stage 6 monitor, agentic PR review and evals workflows, Gate B CI wrapper, a multi-instance resolve-rate benchmark.
 
 ## Known limits
 - Pipeline agent runs are sandboxed by `hooks/sandbox_guard.py` (Bash = `./.sdlc/run-tests` only, file tools = worktree only); `claude --allowedTools` alone did NOT hold in headless runs. Check live with `python3 -m bench.sandbox_smoke` (~$0.03). Interactive sessions get only the edit guard; Bash there can still write files.
+- Gateway (9Router) model cost is unknown for subscription/combo ids; the routing log records None. OpenRouter ids are priced from OpenRouter's public list.
+- Gateway agents see repo content (sent to third-party providers). Secret-like files are blocked by the sandbox hook; tagged sensitive tasks stay on Claude.
+- The ladder order is a seed (from nadav-kit), not measured. Read `routing.jsonl` pass rates before adding or reordering rungs.
+- Connector calls need Claude Code's normal user settings (claude.ai connectors don't load with `--setting-sources ""`), so the user's own plugins and hooks run too; calls run from an empty temp folder.
 - A rejected build leaves the ticket in BUILDING with no retry cap; each `drive` call pays for one more build.
 - The build prompt asks the agent to use the verifier subagent; nothing confirms it did.
 - Gate B takes `breaking_contract` as an input. No static API/schema diff check yet.

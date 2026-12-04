@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from orchestrator import routed as routed_mod
 from orchestrator import runner
 from orchestrator.clarify import router
 from orchestrator.gates import gate_a, judge
@@ -28,9 +29,46 @@ class Ctx:
     test_cmd: str = "python3 -m pytest -q"  # what ./.sdlc/run-tests runs; a Docker command for third-party repos
     budget_usd: float = 2.0  # per agent run
     costs: list = field(default_factory=list)
+    routed: bool = True  # build as atomic tasks on the model ladder; False = one Sonnet agent does it all
+    review: Callable = field(default=lambda *a: routed_mod.default_review(*a))  # -> (ok, reasons, cost)
+
+    def __post_init__(self):
+        self.adapters = {k: _Own(a, self.store) if hasattr(a, "post") and not isinstance(a, _Own) else a
+                         for k, a in self.adapters.items()}
 
 
 P1 = {"p1", "highest", "blocker", "critical"}  # Jira priority names that get the P1 SLA
+
+
+class _Own:
+    """Wraps an adapter so every message the pipeline posts is recorded as its own."""
+
+    def __init__(self, inner, store):
+        self._inner, self._store = inner, store
+
+    def post(self, key, text, thread=None):
+        msg = self._inner.post(key, text, thread=thread)
+        self._store.add_own(msg)
+        return msg
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def poll(c: Ctx) -> list[str]:
+    """Fetch new human replies for every open question thread (one fetch per channel) and feed them in.
+    Replaces inbound webhooks. Returns the threads that got an answer."""
+    open_threads = {}
+    for t in c.store.waiting():
+        for ch, th in t.threads.items():
+            if th not in t.answered:
+                open_threads.setdefault(ch, []).append(th)
+    own, done = c.store.own_ids(), []
+    for ch, threads in open_threads.items():
+        for th, texts in c.adapters[ch].fetch_replies(threads, own).items():
+            reply(c, th, "\n".join(texts))
+            done.append(th)
+    return done
 
 
 def ticket_ready(c: Ctx, key: str) -> Ticket:
