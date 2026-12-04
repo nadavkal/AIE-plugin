@@ -281,3 +281,16 @@ def test_existing_test_edit_is_flagged_to_reviewer_and_jira(repo):
 
 def test_new_test_file_is_not_flagged(repo):
     assert routed._edited_tests(repo, ["tests/test_brand_new.py"]) == []
+
+
+def test_no_reply_is_not_a_refusal(repo):
+    calls = []
+
+    def worker(model, wt):
+        calls.append(model)
+        if len(calls) <= 2:
+            return {"out": None, "text": "no reply: error_max_turns after 40 turns"}
+        write(wt, "calc.py", GOOD)
+        return {"out": {"status": "done"}}
+    assert run_bug(ctx(repo, fake(worker, [TASK]))).state == S.GATE_B_EVAL
+    assert [e["result"] for e in log(repo)][:2] == ["no_reply", "no_reply"]

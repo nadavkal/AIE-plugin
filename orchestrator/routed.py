@@ -156,7 +156,9 @@ def build(c, t):
                     files = runner.changed(wt)
                     bad = [f for f in files if f not in task["files"]] + [f for f in files if f in repro_files]
                     result, why = None, ""
-                    if (r["out"] or {}).get("status") != "done":
+                    if r["out"] is None and r["text"].startswith("no reply:"):
+                        result, why = "no_reply", r["text"]  # ran out of turns or errored: not a refusal
+                    elif (r["out"] or {}).get("status") != "done":
                         result, why = "blocked", (r["out"] or {}).get("why") or r["text"][-300:]
                     elif not files:
                         result, why = "no_change", "no file changed"

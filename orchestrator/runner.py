@@ -130,6 +130,10 @@ def run_agent(wt, prompt, *, tools, model=MODEL, budget_usd=2.0, timeout=1800, m
     text = redact(res.get("result") or "")
     if res.get("is_error") and (res.get("api_error_status") in (401, 403, 404) or GATEWAY_FAIL.search(text)):
         return {**base, "text": text, "routing_fail": True}
+    if not text:  # e.g. a max-turns stop: claude -p sends no result text, only the reason
+        text = (f"no reply: {res.get('subtype')} after {res.get('num_turns')} turns"
+                + (f", API error {res['api_error_status']}" if res.get("api_error_status") else "")
+                + (f", {str(res['errors'])[:200]}" if res.get("errors") else ""))
     from orchestrator.llm import last_json
     out = last_json(text)
     u = res.get("usage") or {}
