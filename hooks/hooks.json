@@ -1,0 +1,13 @@
+{
+  "description": "Deterministic edit guard: protected paths and repro-first for bugs.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/pre_edit_guard.py\"", "timeout": 10}
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "name": "aie-plugin",
+  "version": "0.1.0",
+  "description": "Agentic SDLC pipeline: deterministic edit guard, Gate A/B and Ask-a-Human loop."
+}

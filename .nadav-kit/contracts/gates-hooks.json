@@ -1,0 +1,11 @@
+{
+  "id": "gates-hooks",
+  "kind": "light",
+  "goal": "Build the pipeline from plan.md starting with the deterministic hooks and Gate A/B logic; test first on an Ambig-SWE sample with local mock Jira/Slack adapters; start clean (no aie code).",
+  "outcome": "State machine, pre-edit guard hook, Gate A decision, Gate B scout, clarify router with 5-question cap and mock Jira/Slack/GitHub adapters exist with passing unit tests; a paired Ambig-SWE run (underspecified vs full SWE-bench Verified text, same instance ids) reports ask-rate per arm and resume-to-READY rate.",
+  "done_checks": [
+    {"cmd": "python3 -m pytest -q", "expect": "all tests pass"},
+    {"cmd": "python3 -m bench.ambig_swe --n 8", "expect": "report with ask rate (underspecified) > ask rate (full) and resume-to-READY counts"}
+  ],
+  "deferred": ["webhook ingress + signatures", "real MCP hydrator", "Stage 6 monitor", "agentic PR review + evals workflows", "repro-test run in SWE-bench Docker", "build/grade of fixes"]
+}
