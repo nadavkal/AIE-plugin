@@ -7,6 +7,11 @@ whether an engineer could resolve it without guessing what the reporter wants.
 
 {scale_rule}
 
+Recommended defaults on earlier questions are suggestions, not answers. A question counts as answered \
+only if the reporter replied to it: a choice, a fact, or an explicit "use the default" / "no preference". \
+A reply that does not address it ("thanks", "will check", "later") leaves it open, so the ticket is not \
+ready while it depends on that question.
+
 If it is not ready, write 1-5 questions for the reporter. Each is multiple-choice or yes/no with a \
 recommended default, and has a kind: "product" (what behaviour is wanted), "repro" (steps, input, \
 environment), "scope" (what is in or out), or "technical" (an implementation trade-off).

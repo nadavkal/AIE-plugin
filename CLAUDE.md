@@ -18,6 +18,6 @@ Webhook ingress and signatures, real Jira/Slack/observability connectors, `spec.
 - The edit hook covers Write/Edit tools only. A Bash command can still write files, including `repro.json`.
 - Gate B takes `breaking_contract` as an input. No static API/schema diff check yet.
 - One active ticket per checkout (`.sdlc/active.json`). Slice 3 gives each ticket its own worktree.
-- The judge treats a non-answer as accepting the recommended defaults (2/12 in the `--useless` control reached READY).
+- A non-answer ("thanks, will check") does not accept the recommended defaults; the judge keeps the question open (Nadav, 2026-12-04). This is a prompt rule, not a code check: `--useless` control 0/12 reached READY.
 - A clear bug waits in `GATE_A_EVAL` until slice 3's runner records a failing test.
 - `repro.py KEY -- false` records "failing". It checks the exit code, not that the test targets the bug.
