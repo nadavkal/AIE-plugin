@@ -66,7 +66,23 @@ def test_crashing_repro_does_not_count(tmp_path):
 
 def test_agent_cannot_write_repro_record(tmp_path):
     code, err = edit(tmp_path, ".sdlc/BUG-1/repro.json", tool="Write")
-    assert code == 2 and "orchestrator.repro" in err
+    assert code == 2 and "orchestrator/repro.py" in err
+
+
+@pytest.mark.parametrize("path", [".sdlc/config.json", ".sdlc/active.json"])
+def test_agent_cannot_edit_control_files(tmp_path, path):
+    code, err = edit(tmp_path, path)
+    assert code == 2 and "control state" in err
+
+
+def test_repro_script_runs_from_any_directory(tmp_path):
+    bug(tmp_path)
+    err = edit(tmp_path, "src/app.py")[1]
+    cmd = err.split("`")[1].replace("<test cmd>", "").split()  # the exact command the agent is told to run
+    cmd = cmd + [sys.executable, "-c", "import sys; sys.exit(1)"]
+    r = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True)
+    assert r.stdout.strip() == "failing", r.stderr
+    assert edit(tmp_path, "src/app.py")[0] == 0
 
 
 def test_bad_input_fails_closed(tmp_path):

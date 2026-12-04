@@ -16,3 +16,5 @@ Webhook ingress and signatures, real MCP hydrator, Stage 6 monitor, agentic PR r
 ## Known limits
 - The edit hook covers Write/Edit tools only. A Bash command can still write files, including `repro.json`.
 - Gate B takes `breaking_contract` as an input. No static API/schema diff check yet.
+- The repro rule is inert until something writes `.sdlc/active.json`. Nothing does yet; the orchestrator runner will.
+- `repro.py KEY -- false` records "failing". It checks the exit code, not that the test targets the bug.

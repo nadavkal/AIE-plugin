@@ -1,26 +1,34 @@
 """Gate A ambiguity scan: the only model call in Gate A. gate_a.decide() applies the rules to its output."""
 from orchestrator.llm import ask_json
 
-SYSTEM = """You are the readiness gate of a software delivery pipeline. Decide whether an engineer who can \
-read the repository could resolve this ticket without guessing what the reporter wants.
+SYSTEM = """You are the readiness gate of a software delivery pipeline. You see only the ticket, not the \
+code. Decide whether an engineer could resolve it without guessing what the reporter wants.
 
-Judge intent only: the expected behaviour, where it applies, and how to tell it is fixed. Code-level \
-detail the engineer can find by reading the repo is NOT ambiguity. If one reasonable reading clearly \
-dominates, the ticket is clear.
+{scale_rule}
 
-If it is not clear, write 1-5 questions for the reporter. Each is multiple-choice or yes/no with a \
+If it is not ready, write 1-5 questions for the reporter. Each is multiple-choice or yes/no with a \
 recommended default, and has a kind: "product" (what behaviour is wanted), "repro" (steps, input, \
 environment), "scope" (what is in or out), or "technical" (an implementation trade-off).
 
 Reply with JSON only:
-{"clear": true|false, "missing": ["..."], "questions": [{"text": "...", "options": ["..."], "default": "...", "kind": "..."}]}
+{{"clear": true|false, "missing": ["..."], "questions": [{{"text": "...", "options": ["..."], "default": "...", "kind": "..."}}]}}
 If clear, "missing" and "questions" are []."""
 
+SCALE_RULES = {
+    "bug": "This is a BUG. It is ready only if it gives (1) a concrete trigger: the call, input, command or "
+           "steps that show the problem, (2) the observed result, and (3) the expected result. A general "
+           "description of a problem area is not enough; list each of the three that is missing.",
+    "feature": "This is a FEATURE. It is ready only if the wanted behaviour and how to tell it works are stated "
+               "or follow from one clearly dominant reading.",
+    "system": "This is a SYSTEM epic. It is ready only if service boundaries, data contracts and the order of "
+              "delivery are stated or clearly implied.",
+}
 
-def scan(ticket: str, answers: str | None = None) -> tuple[dict, float]:
+
+def scan(ticket: str, scale: str, answers: str | None = None) -> tuple[dict, float]:
     user = f"TICKET:\n{ticket}"
     if answers:
         user += f"\n\nCLARIFICATIONS FROM THE REPORTER:\n{answers}"
-    out, cost = ask_json(SYSTEM, user)
+    out, cost = ask_json(SYSTEM.format(scale_rule=SCALE_RULES[scale]), user)
     out["clear"] = bool(out.get("clear"))
     return out, cost

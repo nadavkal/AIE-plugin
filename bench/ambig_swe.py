@@ -34,7 +34,7 @@ def run_arm(row, arm):
     fire(t, "intent_drafted")
     answers = None
     for _ in range(2):  # first look, then at most one look after answers
-        scan, c = judge.scan(text, answers)
+        scan, c = judge.scan(text, "bug", answers)
         cost += c
         verdict, reasons, qs = gate_a.decide("bug", scan, require_repro=False)
         rounds.append({"verdict": verdict, "reasons": reasons, "questions": qs})
@@ -58,9 +58,10 @@ def run_arm(row, arm):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=8)
+    ap.add_argument("--offset", type=int, default=0)
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
-    rows = [json.loads(line) for line in (HERE / "data" / "sample.jsonl").read_text().splitlines()][: args.n]
+    rows = [json.loads(line) for line in (HERE / "data" / "sample.jsonl").read_text().splitlines()][args.offset: args.offset + args.n]
     jobs = [(r, arm) for r in rows for arm in ("underspecified", "full")]
     with ThreadPoolExecutor(args.workers) as ex:
         results = list(ex.map(lambda j: run_arm(*j), jobs))

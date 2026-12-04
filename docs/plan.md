@@ -13,6 +13,12 @@
 - `orchestrator/state/store.py` — Persistent store for `jira_key`, `correlation_id`, `state`, `artifact_commit_sha`, `clarification_thread_id`, and Stage 6 root-cause attempt counters.
 - `orchestrator/hydrator/mcp_client.py` — Read-only MCP aggregator pulling repo metadata, `CODEOWNERS`, error traces, recent deploys, `CLAUDE.md`, and `SKILL.md` into `.sdlc/<JIRA_KEY>/intent.md`.
 - `orchestrator/clarify/router.py` — Batched "Ask a Human" dispatcher (max 3–5 questions) for Slack, Jira comments, and GitHub comments, plus Jira mirror sync.
+- `orchestrator/policy.py` — Protected globs and the 10-file cap, shared by the edit hook and Gate B; per-repo override in `.sdlc/config.json`.
+- `orchestrator/gates/gate_a.py` + `gates/judge.py` — Gate A rules over a scale-aware LLM ambiguity scan (`orchestrator/llm.py`, headless Claude Sonnet).
+- `orchestrator/gates/gate_b.py` — Gate B scout as a function; `gate-b-scout.yml` wraps it.
+- `orchestrator/repro.py` — Records a failing regression-test run to `.sdlc/<KEY>/repro.json`; the only proof the edit hook accepts.
+- `orchestrator/adapters/mock.py` — Offline Jira/Slack/GitHub adapters for benchmark and tests.
+- `bench/ambig_swe.py` — Paired Gate A run on Ambig-SWE (underspecified vs SWE-bench Verified full text).
 - `orchestrator/monitor/control_bands.py` — Stage 6 workload-agnostic evaluator (Web/API, Workers/Queues, Data Pipelines, SDKs/CLIs) with 2x/24h remediation circuit breaker.
 
 ### Agent Harness & Repo Configuration (`.claude/` & Root)
@@ -21,7 +27,7 @@
 - `.claude/skills/sdlc-enrichment/SKILL.md` — Scale-aware rules for Bug repro-first, Feature `spec.md` + `/speckit.clarify`, and System vertical slicing.
 - `.claude/agents/verifier.md` — Scoped read/run subagent verifying behavior against `plan.md` without editing code.
 - `.claude/agents/code-simplifier.md` — Post-build subagent stripping unnecessary complexity before PR creation.
-- `.claude/hooks/pre_edit_guard.py` — Deterministic hook blocking edits to protected paths (`auth/`, `billing/`, `migrations/`, `infra/`, `terraform/`, `.github/workflows/`, `.claude/hooks/`) and requiring a failing test before bug-fix edits.
+- `hooks/pre_edit_guard.py` (plugin layout, wired in `hooks/hooks.json`; was `.claude/hooks/`) — Deterministic hook blocking edits to protected paths (`auth/`, `billing/`, `migrations/`, `infra/`, `terraform/`, `.github/workflows/`, `.claude/hooks/`) and requiring a failing test before bug-fix edits.
 
 ### CI/CD, Gate B Scout & Evals (`.github/` & `evals/`)
 - `.github/workflows/gate-b-scout.yml` — Deterministic Gate B evaluator checking `modified_files <= 10`, protected-path globs, new top-level directories (`CODEOWNERS` check), breaking schema/API diffs, incident freeze, and CI status.

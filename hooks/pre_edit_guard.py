@@ -6,8 +6,12 @@ import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN_ROOT))
 from orchestrator.policy import is_protected, load  # noqa: E402
+
+REPRO = f"python3 {PLUGIN_ROOT / 'orchestrator' / 'repro.py'}"
+CONTROL_FILES = {".sdlc/config.json", ".sdlc/active.json"}  # editing these would switch the guard off
 
 
 def is_test(rel):
@@ -17,8 +21,10 @@ def is_test(rel):
 
 
 def check(rel, root: Path):
+    if rel in CONTROL_FILES:
+        return f"{rel} is pipeline control state; only the orchestrator changes it"
     if rel.startswith(".sdlc/") and rel.endswith("/repro.json"):
-        return "repro.json is written only by `python -m orchestrator.repro`"
+        return f"repro.json is written only by `{REPRO} <KEY> -- <test cmd>`"
     if is_protected(rel, load(root)["protected"]):
         return f"{rel} is a protected path; this change needs human approval"
     active = root / ".sdlc" / "active.json"
@@ -28,7 +34,7 @@ def check(rel, root: Path):
             repro = root / ".sdlc" / t["jira_key"] / "repro.json"
             if not (repro.exists() and json.loads(repro.read_text()).get("status") == "failing"):
                 return (f"bug {t['jira_key']}: write a failing regression test and record it with "
-                        f"`python -m orchestrator.repro {t['jira_key']} -- <test cmd>` before editing app code")
+                        f"`{REPRO} {t['jira_key']} -- <test cmd>` before editing app code")
     return None
 
 
