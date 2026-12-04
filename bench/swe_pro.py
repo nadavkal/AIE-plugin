@@ -137,7 +137,9 @@ def baseline(n):
               + ("" if ok else f" {gold.get('missing') or gold.get('error', '')[:200]}"))
         if ok:
             clean.append(row["instance_id"])
-    (CACHE / "clean.json").write_text(json.dumps(clean))
+    f = CACHE / "clean.json"  # merge: a smaller later baseline must not drop earlier clean ids
+    old = json.loads(f.read_text()) if f.exists() else []
+    f.write_text(json.dumps(old + [i for i in clean if i not in old]))
     print(f"{len(clean)} clean of {n} wanted; log {log}")
     return clean
 
