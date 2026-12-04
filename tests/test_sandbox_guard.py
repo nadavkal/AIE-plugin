@@ -8,11 +8,13 @@ import pytest
 HOOK = Path(__file__).resolve().parents[1] / "hooks" / "sandbox_guard.py"
 
 
-def call(root, tool, inp, sandbox="1"):
+def call(root, tool, inp, sandbox="1", tools=None):
     payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": str(root), "tool_input": inp}
     env = {"CLAUDE_PROJECT_DIR": str(root), "PATH": "", "HOME": "/home/elsewhere"}
     if sandbox:
         env["AIE_SANDBOX"] = sandbox
+    if tools:
+        env["AIE_SANDBOX_TOOLS"] = tools
     return subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), capture_output=True,
                           text=True, env=env).returncode
 
@@ -48,3 +50,13 @@ def test_inside_worktree_allowed(tmp_path, tool, inp):
 
 def test_interactive_sessions_untouched(tmp_path):
     assert call(tmp_path, "Bash", {"command": "touch x"}, sandbox=None) == 0
+
+
+@pytest.mark.parametrize("tool", ["WebFetch", "WebSearch", "Agent", "mcp__claude_ai_Gmail__send_message", "TodoWrite"])
+def test_tools_outside_the_runs_list_are_denied(tmp_path, tool):
+    assert call(tmp_path, tool, {"url": "https://example.com"}, tools="Read,Glob,Grep,Edit,Write,Bash") == 2
+
+
+def test_listed_tools_and_toolsearch_pass(tmp_path):
+    for tool in ("Read", "ToolSearch"):
+        assert call(tmp_path, tool, {"file_path": "a.py"}, tools="Read,Bash") == 0

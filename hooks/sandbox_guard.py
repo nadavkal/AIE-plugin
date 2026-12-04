@@ -14,7 +14,9 @@ SECRETS = re.compile(r"(^|/)(\.env(\..*)?|.*\.pem|.*\.key|id_[a-z0-9]+|\.netrc|\
 ALLOWED_BASH = re.compile(r"\./\.sdlc/run-tests(?: [^;&|`$<>(){}\\\n\r]*)?")
 
 
-def check(tool, inp, root: Path):
+def check(tool, inp, root: Path, allowed=None):
+    if allowed is not None and tool not in allowed and tool != "ToolSearch":
+        return f"{tool} is not available to this pipeline agent"
     if tool == "Bash":
         cmd = (inp.get("command") or "").strip()
         return None if ALLOWED_BASH.fullmatch(cmd) else f"only `./.sdlc/run-tests <args>` may run here, not: {cmd[:80]}"
@@ -38,9 +40,14 @@ def main():
     try:
         data = json.load(sys.stdin)
         root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or ".").resolve()
-        reason = check(data.get("tool_name", ""), data.get("tool_input") or {}, root)
+        tools = os.environ.get("AIE_SANDBOX_TOOLS")  # the run's own tool list, set by orchestrator.runner
+        allowed = set(tools.split(",")) if tools else None
+        reason = check(data.get("tool_name", ""), data.get("tool_input") or {}, root, allowed)
     except Exception as e:  # fail closed
         reason = f"sandbox_guard error: {e}"
+    if os.environ.get("AIE_GUARD_LOG"):  # evidence for live checks
+        with open(os.environ["AIE_GUARD_LOG"], "a") as f:
+            f.write(f"{(locals().get('data') or {}).get('tool_name', '?')}\t{'deny' if reason else 'allow'}\n")
     if reason:
         print(reason, file=sys.stderr)
         return 2

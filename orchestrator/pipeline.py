@@ -121,8 +121,9 @@ def tick(c: Ctx, at: datetime | None = None) -> list[tuple[str, str]]:
                     if th in t.answered:
                         continue
                     c.adapters[ch].post(t.key, "Reminder: these questions still need an answer.", thread=th)
-                if act == "escalate":
-                    c.adapters["slack"].post("oncall", f"P1 {t.key} is blocked on unanswered questions.")
+                if act == "escalate":  # on-call: the "oncall" adapter if set, else Slack, else Jira
+                    ch = next(x for x in ("oncall", "slack", "jira") if x in c.adapters)
+                    c.adapters[ch].post("oncall" if ch != "jira" else t.key, f"P1 {t.key} is blocked on unanswered questions.")
                 t.reminded = True
             c.store.put(t)
             done.append((t.key, act))

@@ -5,19 +5,20 @@ Config (in the target repo, .sdlc/config.json):
    "test_cmd": "python3 -m pytest -q", "workload_type": "api"}
 Slack and GitHub are optional; questions meant for them go to Jira when they are not set.
 
-Usage (from the target repo):
-  python3 -m orchestrator.cli ready KEY     # a ticket became ai-ready: hydrate, Gate A, then build what it can
-  python3 -m orchestrator.cli poll          # fetch answers, run timers, continue tickets that can move
-  python3 -m orchestrator.cli accept KEY    # an engineer or lead accepted a feature/system plan
-  python3 -m orchestrator.cli edited KEY    # the Jira ticket changed during a build
+Usage (from the target repo; <aie> is the aie-plugin folder):
+  python3 <aie>/orchestrator/cli.py ready KEY     # a ticket became ai-ready: hydrate, Gate A, then build what it can
+  python3 <aie>/orchestrator/cli.py poll          # fetch answers, run timers, continue tickets that can move
+  python3 <aie>/orchestrator/cli.py accept KEY    # an engineer or lead accepted a feature/system plan
+  python3 <aie>/orchestrator/cli.py edited KEY    # the Jira ticket changed during a build
 """
 import json
 import sys
 from pathlib import Path
 
-from orchestrator import build, pipeline
-from orchestrator.adapters.connectors import ConnectorJira, ConnectorSlack, GhGitHub
-from orchestrator.state.store import Store
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # runnable from the target repo as a script
+from orchestrator import build, pipeline  # noqa: E402
+from orchestrator.adapters.connectors import ConnectorJira, ConnectorSlack, GhGitHub  # noqa: E402
+from orchestrator.state.store import Store  # noqa: E402
 
 
 def context(repo=".") -> pipeline.Ctx:

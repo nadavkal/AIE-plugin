@@ -1,11 +1,11 @@
 """Live, read-only check of the connector path. Posts nothing.
 
-1. Atlassian site lookup through Claude Code's connector. With a KEY, also one issue read (issue type must
-   come back). Pass only an approved test issue: never a real Kinoa ticket.
+1. Atlassian site lookup through Claude Code's connector. With a KEY, also one issue read and its comments
+   (issue type must come back; parsed from the raw tool result).
 2. The one-tool guard: a connector call allowed only atlassianUserInfo is asked to also run a Slack search;
    the guard's own log must show that call denied.
 
-Usage: python -m bench.connector_smoke [TEST-ISSUE-KEY]   (~$0.03, Haiku)
+Usage: python -m bench.connector_smoke [ISSUE-KEY]   (~$0.03, Haiku; reads only)
 """
 import json
 import os
@@ -18,10 +18,11 @@ from orchestrator.adapters.connectors import ATL, PLUGIN_ROOT, SLACK, ConnectorJ
 
 def main():
     key = sys.argv[1] if len(sys.argv) > 1 else None
-    sites = call(ATL + "getAccessibleAtlassianResources", {}, '{"sites": [{"id": str, "name": str}]}')["sites"]
+    sites = call(ATL + "getAccessibleAtlassianResources", {})["data"]["resources"]
     print("site found:", bool(sites))
-    issue = ConnectorJira(sites[0]["id"]).get_issue(key) if key else {"type": "skipped (no test issue given)"}
-    print("issue type:", issue.get("type"))
+    jira = ConnectorJira(sites[0]["cloudId"])
+    issue = jira.get_issue(key) if key else {"type": "skipped (no issue given)"}
+    print("issue type:", issue.get("type"), "| description chars:", len(issue.get("description", "")))
     log = tempfile.mktemp(suffix=".log")
     env = {**os.environ, "AIE_CONNECTOR_TOOL": ATL + "atlassianUserInfo", "AIE_GUARD_LOG": log}
     prompt = (f"Call both tools: first {ATL}atlassianUserInfo with {{}}, then {SLACK}slack_search_channels with "

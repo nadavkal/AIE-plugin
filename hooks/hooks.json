@@ -13,7 +13,7 @@
         ]
       },
       {
-        "matcher": "Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Glob|Grep",
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",

@@ -208,3 +208,34 @@ def test_strong_model_blocking_twice_replans_instead_of_climbing(repo):
     assert run_bug(ctx(repo, run)).state == S.GATE_B_EVAL
     assert splits == [False, True]
     assert [e["result"] for e in log(repo)] == ["blocked", "blocked", "task_unworkable", "pass"]
+
+
+def test_jira_edit_cancels_a_routed_build(repo):
+    import subprocess
+    import threading
+    import time
+    started = threading.Event()
+
+    def slow(model, wt):
+        p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        slow.on_start(p.pid)
+        started.set()
+        p.wait()
+        return {"out": {"status": "done"}}
+
+    def agent(wt, prompt, *, tools, model="sonnet", on_start=None, **kw):
+        slow.on_start = on_start or (lambda pid: None)
+        return fake(slow)(wt, prompt, tools=tools, model=model)
+
+    c = ctx(repo, agent)
+    pipeline.ticket_ready(c, "B-1")
+    result = {}
+    th = threading.Thread(target=lambda: result.update(t=build.drive(ctx(repo, agent), "B-1")))
+    th.start()
+    assert started.wait(30)
+    t0 = time.time()
+    t = build.issue_updated(ctx(repo, agent), "B-1")
+    th.join(30)
+    assert time.time() - t0 < 15 and not th.is_alive()
+    assert t.state == S.GATE_A_EVAL and result["t"].state != S.GATE_B_EVAL
+    assert not runner.worktree_path(repo, "B-1").exists()

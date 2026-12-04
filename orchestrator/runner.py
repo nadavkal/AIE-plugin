@@ -100,7 +100,7 @@ def run_agent(wt, prompt, *, tools, model=MODEL, budget_usd=2.0, timeout=1800, m
     key = None
     if m["backend"] == "gateway":
         key = models.gateway_key()
-        env = {k: os.environ[k] for k in ("HOME", "USER", "PATH", "TMPDIR", "LANG") if k in os.environ}
+        env = {k: os.environ[k] for k in ("HOME", "USER", "PATH", "TMPDIR", "LANG", "AIE_GUARD_LOG") if k in os.environ}
         env.update(ANTHROPIC_BASE_URL=m["gateway"], ANTHROPIC_AUTH_TOKEN=key, ANTHROPIC_API_KEY="",
                    CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY="1", CLAUDE_CODE_GATEWAY_HINT_HEADERS="1")
         # --max-budget-usd assumes Claude prices; max turns + timeout cap gateway runs instead
@@ -108,6 +108,7 @@ def run_agent(wt, prompt, *, tools, model=MODEL, budget_usd=2.0, timeout=1800, m
         env = dict(os.environ)
         cmd += ["--max-budget-usd", str(budget_usd)]
     env["AIE_SANDBOX"] = "1"  # turns on hooks/sandbox_guard.py for this run only
+    env["AIE_SANDBOX_TOOLS"] = ",".join(tools)  # and denies every tool not in this run's list
     p = subprocess.Popen(cmd, cwd=wt, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          text=True, start_new_session=True, env=env)
     if on_start:

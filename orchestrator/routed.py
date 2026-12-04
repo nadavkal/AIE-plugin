@@ -107,6 +107,8 @@ def build(c, t):
         res = c.agent(wt, SPLIT.format(key=t.key, run=runner.RUN_TESTS, repro_note=note, max=MAX_TASKS, example=example) + reason,
                       tools=["Read", "Glob", "Grep"], model="sonnet", budget_usd=c.budget_usd)
         c.costs.append(res["cost"] or 0.0)
+        if cancelled():
+            return c.store.get(t.key)
         tasks = (res["out"] or {}).get("tasks")
         probs = validate(tasks, c.repo)
         if probs:
@@ -162,6 +164,8 @@ def build(c, t):
                                 if f not in runner.git(wt, "diff", "--name-only", "HEAD").split())
                             ok, reasons, rc_cost = c.review(task["goal"], task["files"], diff, tail)
                             c.costs.append(rc_cost or 0.0)
+                            if cancelled():  # a Jira edit during review: the worktree may be gone
+                                return c.store.get(t.key)
                             if not ok:
                                 result, why = "review_fail", "a reviewer rejected it: " + "; ".join(reasons)
                     if result:
