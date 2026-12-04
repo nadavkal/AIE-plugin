@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from orchestrator import runner
 from orchestrator.clarify import router
 from orchestrator.gates import gate_a, judge
 from orchestrator.hydrator.hydrate import add_answer, add_questions, hydrate
@@ -23,6 +24,10 @@ class Ctx:
     repo: Path
     scan: Callable = field(default=lambda text, scale: judge.scan(text, scale))  # -> (scan dict, cost)
     require_repro: bool = True
+    agent: Callable = field(default=lambda wt, prompt, **kw: runner.run_agent(wt, prompt, **kw))
+    test_cmd: str = "python3 -m pytest -q"  # what ./.sdlc/run-tests runs; a Docker command for third-party repos
+    budget_usd: float = 2.0  # per agent run
+    costs: list = field(default_factory=list)
 
 
 P1 = {"p1", "highest", "blocker", "critical"}  # Jira priority names that get the P1 SLA
@@ -88,6 +93,7 @@ def tick(c: Ctx, at: datetime | None = None) -> list[tuple[str, str]]:
 
 def _evaluate(c: Ctx, t: Ticket) -> Ticket:
     text, scale = hydrate(t, c.adapters, c.repo)
+    t.scale = scale
     fire(t, "intent_drafted")
     scan, _ = c.scan(text, scale)
     verdict, reasons, qs = gate_a.decide(scale, scan, repro_failing=_repro_failing(c.repo, t.key),
@@ -98,7 +104,16 @@ def _evaluate(c: Ctx, t: Ticket) -> Ticket:
     elif verdict == "needs_repro":
         # ponytail: stays in GATE_A_EVAL until the slice 3 runner writes a failing test
         c.adapters["jira"].post(t.key, "Gate A: intent is clear; waiting for an agent-written failing repro test.")
-    elif t.rounds >= MAX_ROUNDS:
+    else:
+        return ask(c, t, qs, reasons)
+    hydrate(t, c.adapters, c.repo)  # refresh status and thread ids in intent.md; no model call
+    c.store.put(t)
+    return t
+
+
+def ask(c: Ctx, t: Ticket, qs, reasons) -> Ticket:
+    """From GATE_A_EVAL: send a question batch, or stop at the round cap."""
+    if t.rounds >= MAX_ROUNDS:
         fire(t, "round_cap")
         router.expire(t.key, c.adapters)
         c.adapters["jira"].post(t.key, "Still unclear after %d rounds of questions: %s" % (t.rounds, "; ".join(reasons)))
@@ -107,7 +122,7 @@ def _evaluate(c: Ctx, t: Ticket) -> Ticket:
         t.rounds += 1
         t.threads, t.answered = router.ask(t.key, qs, c.adapters), []
         add_questions(c.repo, t.key, t.rounds, router.render(qs))
-    hydrate(t, c.adapters, c.repo)  # refresh status and thread ids in intent.md; no model call
+    hydrate(t, c.adapters, c.repo)
     c.store.put(t)
     return t
 

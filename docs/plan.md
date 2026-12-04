@@ -26,8 +26,11 @@
 - `CLAUDE.md` — Concise (<1 page) repo commands (`build`, `test`, `lint`), architecture map, and known pitfalls.
 - `.claude/skills/api-security/SKILL.md` — Institutional security and data-classification rules loaded during Design and Build.
 - `skills/sdlc-enrichment/SKILL.md` (plugin layout; was `.claude/skills/sdlc-enrichment/SKILL.md`) — Scale-aware rules for Bug repro-first, Feature `spec.md` + `/speckit.clarify`, and System vertical slicing.
-- `.claude/agents/verifier.md` — Scoped read/run subagent verifying behavior against `plan.md` without editing code.
-- `.claude/agents/code-simplifier.md` — Post-build subagent stripping unnecessary complexity before PR creation.
+- `agents/verifier.md` (plugin layout; was `.claude/agents/verifier.md`) — Scoped read/run subagent verifying behavior against `plan.md` without editing code. The build phase calls it.
+- `.claude/agents/code-simplifier.md` — Post-build subagent stripping unnecessary complexity before PR creation. (Deferred.)
+- `orchestrator/runner.py` — Per-ticket `git worktree` on `aie/<KEY>`, `.sdlc/` git-excluded, headless Claude run with a budget cap and timeout. The agent's only shell command is `./.sdlc/run-tests` (host pytest for our repos, a network-off Docker container for third-party repos).
+- `orchestrator/build.py` — Repro → plan → build phases. The runner, not the agent, records the repro, commits it, checks each phase's diff (repro: tests only; build: no protected paths, repro test untouched), re-runs the repro (must pass, saved as `verify.json`), commits the fix and fires `pr_opened`. Bugs auto-accept the plan; features and systems wait for `plan_accepted`. `issue_updated` kills the run and drops the worktree and branch.
+- `bench/synthetic.py`, `bench/swe_one.py` — Live runs: a generated bug repo, and one SWE-bench Verified instance graded with its hidden tests.
 - `hooks/pre_edit_guard.py` (plugin layout, wired in `hooks/hooks.json`; was `.claude/hooks/`) — Deterministic hook blocking edits to protected paths (`auth/`, `billing/`, `migrations/`, `infra/`, `terraform/`, `.github/workflows/`, `.claude/hooks/`) and requiring a failing test before bug-fix edits.
 
 ### CI/CD, Gate B Scout & Evals (`.github/` & `evals/`)
@@ -51,7 +54,7 @@
 2. **Slice 2 — MCP Context Hydrator & Gate A / Async "Ask a Human":**
    Implement `mcp_client.py`, `sdlc-enrichment/SKILL.md`, and `clarify/router.py` with 24h/48h (and 1–2h P1) SLA timers. Verify zero idle compute when transitioning to `WAITING_FOR_HUMAN` and clean resume on reply webhooks. A clear bug with no recorded failing test waits in `GATE_A_EVAL` for the agent's repro (Slice 3); the reporter is only asked when the intent itself is unclear.
 3. **Slice 3 — Sandboxed Build Harness & Deterministic Hooks:**
-   Add `CLAUDE.md`, `.claude/agents/`, `pre_edit_guard.py`, and `git worktree` runner isolation. Enforce the repro-first rule (bugs cannot edit app code until a failing test exists).
+   Add `CLAUDE.md`, `.claude/agents/`, `pre_edit_guard.py`, and `git worktree` runner isolation. Enforce the repro-first rule (bugs cannot edit app code until a failing test exists). Because the agent needs a shell to run tests, it gets exactly one command (`./.sdlc/run-tests`) and the runner checks every phase's diff itself.
 4. **Slice 4 — Gate B In-Repo Scout, Agentic PR Review & Continuous Evals:**
    Wire `gate-b-scout.yml`, `agentic-pr-review.yml`, and `continuous-evals.yml`. Run in **shadow mode** first (logging Auto-Ship vs. Human-Gate decisions without auto-merging) to calibrate false positives.
 5. **Slice 5 — Stage 6 Workload Monitor & Remediation Loop:**

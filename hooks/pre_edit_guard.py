@@ -8,16 +8,10 @@ from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN_ROOT))
-from orchestrator.policy import is_protected, load  # noqa: E402
+from orchestrator.policy import is_protected, is_test, load  # noqa: E402
 
 REPRO = f"python3 {PLUGIN_ROOT / 'orchestrator' / 'repro.py'}"
 CONTROL_FILES = {".sdlc/config.json", ".sdlc/active.json"}  # editing these would switch the guard off
-
-
-def is_test(rel):
-    parts = rel.split("/")
-    name = parts[-1]
-    return any(p in ("tests", "test") for p in parts[:-1]) or name.startswith("test_") or name.endswith("_test.py")
 
 
 def check(rel, root: Path):

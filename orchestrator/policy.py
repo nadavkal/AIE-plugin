@@ -20,3 +20,9 @@ def is_protected(path: str, globs) -> bool:
     path = path.replace("\\", "/").removeprefix("./")
     # "/" + path lets "**/auth/**" also match a top-level auth/ dir.
     return any(fnmatchcase(path, g) or fnmatchcase("/" + path, g) for g in globs)
+
+
+def is_test(path: str) -> bool:
+    parts = path.replace("\\", "/").split("/")
+    name = parts[-1]
+    return any(p in ("tests", "test") for p in parts[:-1]) or name.startswith("test_") or name.endswith("_test.py")

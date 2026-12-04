@@ -30,6 +30,22 @@ question, answer "no preference, use the recommended default". Reply with JSON o
 one answer per question, in order."""
 
 
+def answer(c, t, full_issue, useless=False):
+    """Mock reporter answers every open thread of ticket t from the full issue. Returns (ticket, cost)."""
+    cost = 0.0
+    for channel, thread in list(t.threads.items()):
+        asked = next(p[2] for p in c.adapters[channel].posts if p[1] == thread)
+        if useless:
+            text = "thanks, will check"
+        else:
+            reply, hc = ask_json(HUMAN, f"ISSUE:\n{full_issue}\n\nQUESTIONS:\n{asked}")
+            cost += hc
+            nums = [line.split(".", 1)[0] for line in asked.splitlines()]
+            text = "\n".join(f"{n}. {a}" for n, a in zip(nums, reply.get("answers", [])))
+        t = pipeline.reply(c, thread, text)
+    return t, cost
+
+
 def run_arm(idx, row, arm, useless=False):
     key = f"AMB-{idx}"  # neutral: the judge must not see the arm name or the SWE-bench id
     text = row[arm]
@@ -45,16 +61,8 @@ def run_arm(idx, row, arm, useless=False):
         c = pipeline.Ctx(Store(), mock_adapters({key: issue}), Path(repo), scan, require_repro=False)
         t = pipeline.ticket_ready(c, key)
         while t.state == S.WAITING_FOR_HUMAN:
-            for channel, thread in list(t.threads.items()):
-                asked = next(p[2] for p in c.adapters[channel].posts if p[1] == thread)
-                if useless:
-                    answer = "thanks, will check"
-                else:
-                    reply, hc = ask_json(HUMAN, f"ISSUE:\n{row['full']}\n\nQUESTIONS:\n{asked}")
-                    cost[0] += hc
-                    nums = [line.split(".", 1)[0] for line in asked.splitlines()]
-                    answer = "\n".join(f"{n}. {a}" for n, a in zip(nums, reply.get("answers", [])))
-                t = pipeline.reply(c, thread, answer)
+            t, hc = answer(c, t, row["full"], useless)
+            cost[0] += hc
         clar = Path(repo, ".sdlc", key, "clarifications.md")
         return {"instance_id": row["instance_id"], "arm": arm, "asked": t.rounds > 0, "rounds": t.rounds,
                 "final_state": t.state.value, "cost_usd": round(cost[0], 4),

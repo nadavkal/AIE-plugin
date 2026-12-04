@@ -10,14 +10,15 @@ Agentic SDLC pipeline from `docs/plan.md` (intent → spec → plan in `docs/`).
 ## Built
 - Slice 1: state machine + SQLite store, pre-edit guard hook, Gate A decision + LLM scan, Gate B scout (function), Ask-a-Human router (≤5 questions, Slack→Jira mirror), mock Jira/Slack/GitHub adapters.
 - Slice 2: hydrator (`.sdlc/<KEY>/intent.md`, `clarifications.md`, `active.json`), event driver `orchestrator/pipeline.py` (ticket_ready / reply / tick, resumes from disk), 2-round question cap, `skills/sdlc-enrichment`.
+- Slice 3: per-ticket worktree runner (`orchestrator/runner.py`), repro → plan → build phases (`orchestrator/build.py`), `agents/verifier.md`, Jira-edit cancel. Live: `python3 -m bench.synthetic` (~$0.15), `python3 -m bench.swe_one bench/data/swe_sympy-18698.json` (Docker, ~$0.35).
 
 ## Deferred
-Webhook ingress and signatures, real Jira/Slack/observability connectors, `spec.md` drafting, artifact commits + SHA sync to Jira, Stage 6 monitor, agentic PR review and evals workflows, Gate B CI wrapper, repro runs inside SWE-bench Docker, building and grading fixes.
+Webhook ingress and signatures, real PR on a remote, Gate B wiring after `GATE_B_EVAL`, parallel task worktrees, the agent itself in a container, code-simplifier agent, real Jira/Slack/observability connectors, `spec.md` drafting, artifact commits + SHA sync to Jira, Stage 6 monitor, agentic PR review and evals workflows, Gate B CI wrapper, a multi-instance resolve-rate benchmark.
 
 ## Known limits
-- The edit hook covers Write/Edit tools only. A Bash command can still write files, including `repro.json`.
+- The edit hook covers Write/Edit tools only. In pipeline runs the agent's shell is limited to `./.sdlc/run-tests` and the runner checks each diff; in an interactive session Bash can still write files.
 - Gate B takes `breaking_contract` as an input. No static API/schema diff check yet.
-- One active ticket per checkout (`.sdlc/active.json`). Slice 3 gives each ticket its own worktree.
 - A non-answer ("thanks, will check") does not accept the recommended defaults; the judge keeps the question open (Nadav, 2026-12-04). This is a prompt rule, not a code check: `--useless` control 0/12 reached READY.
-- A clear bug waits in `GATE_A_EVAL` until slice 3's runner records a failing test.
+- The agent runs on the host (its tools are limited, not containerised). Third-party test code runs only in Docker.
+- sympy's runner exits 1 on an import error too, so `repro.py` can read a broken test as "failing". The verify step (must pass after the fix) catches most of these.
 - `repro.py KEY -- false` records "failing". It checks the exit code, not that the test targets the bug.

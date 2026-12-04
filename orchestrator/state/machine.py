@@ -62,6 +62,7 @@ class Ticket:
     threads: dict = field(default_factory=dict)  # channel -> thread id of the open question batch
     rounds: int = 0  # question batches sent so far
     answered: list = field(default_factory=list)  # thread ids of the open batch that have a reply
+    scale: str = ""  # bug | feature | system, set at hydration
 
 
 class IllegalTransition(ValueError):
