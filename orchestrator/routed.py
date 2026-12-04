@@ -27,7 +27,8 @@ Each task is one change that a small model can make on its own, in 1-3 files, wi
 - type: one of add-test, edit-code, doc-update, rename-refactor, new-module, debug-failure
 - tags: "security", "production" or "money" if the task touches auth, secrets, deploy/prod config or payments
 - files: every repo-relative file the task may touch, and no others
-- check: arguments for {run} (test selection only) that FAIL now and pass only when the task is done.
+- check: arguments for {run} (test selection only) that FAIL now and PASS as soon as this task alone is done,
+  without any later task. Put a new test in the same task as the code it tests, never in a task before it.
   Use the same test runner syntax as this command: {run} {example}
 {repro_note}At most {max} tasks, in an order where each check can pass once its own task is done.
 End your reply with JSON only:
@@ -112,15 +113,19 @@ def build(c, t):
             return reject("task split unusable: " + "; ".join(probs))
         Path(c.repo, ".sdlc", t.key, "tasks.json").write_text(json.dumps(tasks, indent=2))
         repro_files = _repro_files(wt)
-        vacuous = None
+        replan = None  # (task, log result, reason for the planner)
         for task in tasks:
             # add-test: the test does not exist yet, and some runners exit 0 on "no tests" (sympy's bin/test);
             # the reviewer sees the check output and rejects a run of zero tests
-            if task["type"] != "add-test" and runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd)[0] == 0:
-                vacuous = task  # passes before the change: proves nothing (often selects no tests)
+            if (task["type"] != "add-test" and not _creates_test_file(wt, task["check"])
+                    and runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd)[0] == 0):
+                replan = (task, "vacuous_check", f"task {task['id']}'s check `{task['check']}` already passes before "
+                          "any change, so it proves nothing (it may select no tests). Every check must fail now and "
+                          "pass only after its task.")
                 break
             model, tags, prev, done = models.start(task["type"], task.get("tags", [])), task.get("tags", []), "", False
-            while model and not done:
+            while model and not done and not replan:
+                blocked = 0
                 for attempt in (1, 2):
                     if cancelled():
                         return c.store.get(t.key)
@@ -160,6 +165,7 @@ def build(c, t):
                             if not ok:
                                 result, why = "review_fail", "a reviewer rejected it: " + "; ".join(reasons)
                     if result:
+                        blocked += result == "blocked"
                         _log(log, entry, result, why[:500])
                         runner.discard(wt)
                         prev = f"\nA previous attempt was rejected ({result}): {why[:800]}"
@@ -168,21 +174,26 @@ def build(c, t):
                     _log(log, entry, "pass", "")
                     done = True
                     break
-                if not done:
+                if not done and blocked == 2 and model in ("sonnet", "opus"):
+                    # a strong model refused twice: the task is wrong, not the model; climbing further only costs
+                    replan = (task, "task_unworkable", f"task {task['id']} ({task['goal'][:120]}) could not be done on "
+                              f"its own; the {model} agent said: {why[:400]}")
+                elif not done:
                     model = models.next_rung(model, tags)
+            if replan:
+                break
             if not done:
                 return reject(f"task {task['id']} ({task['goal'][:80]}) failed on every model it could use")
-        if vacuous is None:
+        if replan is None:
             break
-        _log(log, {"task": vacuous["id"], "type": vacuous["type"], "model": "-", "attempt": 0, "cost": None},
-             "vacuous_check", vacuous["check"])
+        bad_task, kind, why_text = replan
+        _log(log, {"task": bad_task["id"], "type": bad_task["type"], "model": "-", "attempt": 0, "cost": None},
+             kind, why_text[:500])
         runner.git(wt, "reset", "-q", "--hard", start)
         runner.git(wt, "clean", "-qfd")
-        reason = (f"\n\nA previous split was rejected: task {vacuous['id']}'s check `{vacuous['check']}` already passes "
-                  "before any change, so it proves nothing (it may select no tests). Every check must fail now and "
-                  "pass only after its task.")
+        reason = f"\n\nA previous split was rejected: {why_text}"
     else:
-        return reject("every task split had a check that passes before the change")
+        return reject(f"both task splits failed; last: {why_text[:300]}")
 
     changed_all = runner.git(wt, "diff", "--name-only", start, "HEAD").split()
     if repro_rec and all(is_test(f) or f.endswith("conftest.py") for f in changed_all):
@@ -201,6 +212,16 @@ def build(c, t):
     c.adapters["jira"].post(t.key, f"Build done in {len(tasks)} routed tasks: {sha[:10]} on {runner.branch(t.key)}. Gate B next.")
     c.store.put(t)
     return t
+
+
+def _creates_test_file(wt, check) -> bool:
+    """True if the check names a test file that does not exist yet: the task must create it, so the check
+    cannot have passed before. (Runners like sympy's bin/test exit 0 when a file or test is missing.)"""
+    for arg in shlex.split(check):
+        path = arg.split("::")[0]
+        if (path.endswith(".py") or "/" in path) and not arg.startswith("-") and not Path(wt, path).exists():
+            return True
+    return False
 
 
 def _log(path, entry, result, why):

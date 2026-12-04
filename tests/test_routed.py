@@ -166,7 +166,7 @@ def test_two_vacuous_splits_reject_the_build(repo):
     a = fake(lambda m, wt: {"out": {"status": "done"}}, [{**TASK, "check": "tests/test_other.py"}])
     c = ctx(repo, a)
     t = run_bug(c)
-    assert t.state == S.BUILDING and "passes before the change" in c.adapters["jira"].posts[-1][2] and a.seen == []
+    assert t.state == S.BUILDING and "already passes before" in c.adapters["jira"].posts[-1][2] and a.seen == []
 
 
 def test_add_test_task_is_exempt_from_fail_first(repo):
@@ -178,3 +178,33 @@ def test_add_test_task_is_exempt_from_fail_first(repo):
              [t_add, t_fix])
     assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
     assert [e["result"] for e in log(repo)] == ["pass", "pass"]
+
+
+def test_check_on_a_test_file_the_task_creates_counts_as_failing_first(repo):
+    new_file_task = {**TASK, "type": "new-module", "files": ["calc.py", "tests/test_new.py"], "check": "tests/test_new.py"}
+
+    def worker(model, wt):
+        write(wt, "calc.py", GOOD)
+        write(wt, "tests/test_new.py", "from calc import add\n\n\ndef test_new():\n    assert add(1, 1) == 2\n")
+        return {"out": {"status": "done"}}
+    a = fake(worker, [new_file_task])
+    assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
+    assert [e["result"] for e in log(repo)] == ["pass"]
+    assert routed._creates_test_file(repo, "tests/test_nope.py::test_x") and not routed._creates_test_file(repo, "tests/test_other.py")
+
+
+def test_strong_model_blocking_twice_replans_instead_of_climbing(repo):
+    splits = []
+
+    def run(wt, prompt, *, tools, model="sonnet", **kw):
+        if "smallest atomic tasks" in prompt:
+            splits.append("could not be done on its own" in prompt)
+            first = {**TASK, "type": "new-module"}  # starts at sonnet
+            return {"out": {"tasks": [first if len(splits) == 1 else TASK]}, "text": "", "cost": 0.0}
+        if "Goal:" in prompt and len(splits) == 1:
+            return {"out": {"status": "blocked", "why": "needs another task first"}, "text": "", "cost": 0.0}
+        return fake(lambda m, w: (write(w, "calc.py", GOOD), {"out": {"status": "done"}})[1])(wt, prompt, tools=tools, model=model)
+
+    assert run_bug(ctx(repo, run)).state == S.GATE_B_EVAL
+    assert splits == [False, True]
+    assert [e["result"] for e in log(repo)] == ["blocked", "blocked", "task_unworkable", "pass"]
