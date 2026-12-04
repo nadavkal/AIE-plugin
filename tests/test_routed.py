@@ -258,3 +258,26 @@ def test_check_on_a_test_file_the_task_edits_is_not_vacuous(repo):
         return {"out": {"status": "done"}}
     assert run_bug(ctx(repo, fake(worker, [edit_task]))).state == S.GATE_B_EVAL
     assert [e["result"] for e in log(repo)] == ["pass"]
+
+
+def test_existing_test_edit_is_flagged_to_reviewer_and_jira(repo):
+    edit_task = {**TASK, "files": ["calc.py", "tests/test_other.py"], "check": "tests/test_other.py"}
+    seen = []
+
+    def worker(model, wt):
+        write(wt, "calc.py", GOOD)
+        write(wt, "tests/test_other.py", "from calc import add\n\n\ndef test_other():\n    assert add(2, 2) == 4\n")
+        return {"out": {"status": "done"}}
+
+    def review(goal, files, diff, tail):
+        seen.append(diff.startswith("NOTE: this change edits or removes lines of existing tests in: tests/test_other.py"))
+        return True, [], 0.0
+    c = ctx(repo, fake(worker, [edit_task]))
+    c.review = review
+    assert run_bug(c).state == S.GATE_B_EVAL
+    assert seen == [True]
+    assert "Existing tests changed (check before merge): tests/test_other.py" in c.adapters["jira"].posts[-1][2]
+
+
+def test_new_test_file_is_not_flagged(repo):
+    assert routed._edited_tests(repo, ["tests/test_brand_new.py"]) == []

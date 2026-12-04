@@ -44,6 +44,8 @@ End your reply with JSON only: {{"status": "done"}} or {{"status": "blocked", "w
 REVIEW = """You review one atomic code change in an automated pipeline. Be strict.
 PASS only if the diff does exactly the goal, is correct in general (not just for the check's inputs),
 special-cases nothing to make a test pass, changes nothing unrelated, and leaves no debug code.
+An existing test's expected behaviour may change only when the goal explicitly asks for that new behaviour;
+a test edited to fit the code is a FAIL.
 Reply with JSON only: {"verdict": "PASS" or "FAIL", "reasons": ["..."]}"""
 
 
@@ -119,6 +121,7 @@ def build(c, t):
         Path(c.repo, ".sdlc", t.key, "tasks.json").write_text(json.dumps(tasks, indent=2))
         repro_files = _repro_files(wt)
         replan = None  # (task, log result, reason for the planner)
+        tests_edited = set()  # existing test files whose lines a kept task changed: a human checks these
         for task in tasks:
             # add-test: the test does not exist yet, and some runners exit 0 on "no tests" (sympy's bin/test);
             # the reviewer sees the check output and rejects a run of zero tests
@@ -167,6 +170,10 @@ def build(c, t):
                             diff = runner.git(wt, "diff", "HEAD") + "".join(
                                 f"\n+++ new file {f}\n" + Path(wt, f).read_text(errors="replace") for f in files
                                 if f not in runner.git(wt, "diff", "--name-only", "HEAD").split())
+                            edited = _edited_tests(wt, files)
+                            if edited:
+                                diff = (f"NOTE: this change edits or removes lines of existing tests in: {', '.join(edited)}. "
+                                        "Check each such edit against the goal.\n\n" + diff)
                             ok, reasons, rc_cost = c.review(task["goal"], task["files"], diff, tail)
                             c.costs.append(rc_cost or 0.0)
                             if cancelled():  # a Jira edit during review: the worktree may be gone
@@ -179,6 +186,7 @@ def build(c, t):
                         runner.discard(wt)
                         prev = f"\nA previous attempt was rejected ({result}): {why[:800]}"
                         continue
+                    tests_edited.update(_edited_tests(wt, files))
                     runner.commit(wt, f"task {task['id']}: {task['goal'][:60]} [{model}]")
                     _log(log, entry, "pass", "")
                     done = True
@@ -218,7 +226,8 @@ def build(c, t):
             return reject(f"repro test still {v['status']}")
     sha = runner.git(wt, "rev-parse", "HEAD").strip()
     fire(t, "pr_opened")
-    c.adapters["jira"].post(t.key, f"Build done in {len(tasks)} routed tasks: {sha[:10]} on {runner.branch(t.key)}. Gate B next.")
+    c.adapters["jira"].post(t.key, f"Build done in {len(tasks)} routed tasks: {sha[:10]} on {runner.branch(t.key)}. Gate B next."
+                               + (f"\nExisting tests changed (check before merge): {', '.join(sorted(tests_edited))}" if tests_edited else ""))
     c.store.put(t)
     return t
 
@@ -231,6 +240,17 @@ def _creates_test_file(wt, check) -> bool:
         if (path.endswith(".py") or "/" in path) and not arg.startswith("-") and not Path(wt, path).exists():
             return True
     return False
+
+
+def _edited_tests(wt, files) -> list:
+    """Test files that existed before this task and lost or changed lines in it (additions alone are fine)."""
+    out = []
+    for f in files:
+        if is_test(f) and f in runner.git(wt, "ls-tree", "-r", "--name-only", "HEAD", "--", f).split("\n"):
+            removed = [l for l in runner.git(wt, "diff", "HEAD", "--", f).splitlines() if l.startswith("-") and not l.startswith("---")]
+            if removed:
+                out.append(f)
+    return out
 
 
 def _check_files(check) -> set:
