@@ -20,10 +20,14 @@ class MockChannel:
 
 
 class MockJira(MockChannel):
-    def __init__(self):
+    def __init__(self, issues=None):
         super().__init__("jira")
+        self.issues = issues or {}  # key -> {"summary", "description", "type", "priority", "reporter"}
         self.status = {}
         self.labels = {}
+
+    def get_issue(self, key):
+        return self.issues[key]
 
     def set_status(self, key, status):
         self.status[key] = status
@@ -32,5 +36,14 @@ class MockJira(MockChannel):
         self.labels.setdefault(key, set()).discard(label)
 
 
-def mock_adapters():
-    return {"jira": MockJira(), "slack": MockChannel("slack"), "github": MockChannel("github")}
+class MockLogs:
+    def __init__(self, lines=None):
+        self.lines = lines or {}  # key -> [log line]
+
+    def search(self, key):
+        return self.lines.get(key, [])
+
+
+def mock_adapters(issues=None, logs=None):
+    return {"jira": MockJira(issues), "slack": MockChannel("slack"), "github": MockChannel("github"),
+            "logs": MockLogs(logs)}

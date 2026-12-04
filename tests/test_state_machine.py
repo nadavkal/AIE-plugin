@@ -81,7 +81,11 @@ def test_no_timers_outside_waiting():
 def test_store_round_trip(tmp_path):
     db = tmp_path / "s.db"
     t = waiting("p1")
-    Store(db).put(t, clarification_thread_id="slack-1")
-    got = Store(db).get(t.key)  # fresh connection: survives a process restart
-    assert (got.state, got.priority, got.entered_at) == (S.WAITING_FOR_HUMAN, "p1", t.entered_at)
-    assert Store(db).get("nope") is None
+    t.threads, t.rounds = {"slack": "slack-1", "jira": "jira-2"}, 1
+    Store(db).put(t)
+    s2 = Store(db)  # fresh connection: survives a process restart
+    got = s2.get(t.key)
+    assert got == t
+    assert s2.key_for_thread("jira-2") == t.key and s2.key_for_thread("x") is None
+    assert [w.key for w in s2.waiting()] == [t.key]
+    assert s2.get("nope") is None

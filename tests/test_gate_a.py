@@ -14,12 +14,15 @@ def test_vague_feature_asks_the_scan_questions():
     assert verdict == "ambiguous" and reasons == ["missing: expected behaviour"] and qs == [Q]
 
 
-def test_bug_needs_recorded_failing_repro():
+def test_clear_bug_without_repro_waits_for_agent_not_reporter():
     assert decide("bug", CLEAR, repro_failing=True)[0] == "ready"
     for repro in (None, False):
-        verdict, reasons, qs = decide("bug", CLEAR, repro_failing=repro)
-        assert verdict == "ambiguous" and reasons == ["no recorded failing repro test"]
-        assert qs[0]["kind"] == "repro"  # still asks something answerable
+        assert decide("bug", CLEAR, repro_failing=repro) == ("needs_repro", ["no recorded failing repro test"], [])
+
+
+def test_unclear_scan_without_questions_asks_for_what_is_missing():
+    verdict, _, qs = decide("feature", {"clear": False, "missing": ["expected output"], "questions": []})
+    assert verdict == "ambiguous" and "expected output" in qs[0]["text"]
 
 
 def test_repro_rule_can_be_turned_off_for_benchmarks():

@@ -11,7 +11,8 @@
 - `orchestrator/ingress/webhooks.py` — HTTP handlers verifying signatures for Jira (`issue_created`, `issue_updated`, `comment_created`), Slack (thread replies), GitHub (`pull_request`, `issue_comment`, `check_suite`), and observability alerts.
 - `orchestrator/state/machine.py` — 11-state ticket machine (`INGESTED` through `REMEDIATING`), transition guards, mid-build cancellation on `issue_updated`, and 24h/48h (1–2h P1) SLA timers.
 - `orchestrator/state/store.py` — Persistent store for `jira_key`, `correlation_id`, `state`, `artifact_commit_sha`, `clarification_thread_id`, and Stage 6 root-cause attempt counters.
-- `orchestrator/hydrator/mcp_client.py` — Read-only MCP aggregator pulling repo metadata, `CODEOWNERS`, error traces, recent deploys, `CLAUDE.md`, and `SKILL.md` into `.sdlc/<JIRA_KEY>/intent.md`.
+- `orchestrator/hydrator/hydrate.py` (was `mcp_client.py`; sources come through adapters, mock today, MCP-backed later) — Read-only aggregator pulling repo metadata, `CODEOWNERS`, error traces, recent deploys, `CLAUDE.md`, and `SKILL.md` into `.sdlc/<JIRA_KEY>/intent.md`.
+- `orchestrator/pipeline.py` — Event driver (`ticket_ready`, `reply`, `tick`): load from the store, act, save, return. Webhook handlers call it. Caps clarification at **2 question rounds**, then `NEEDS_CLARIFICATION` (not in spec; added to bound paid judge calls).
 - `orchestrator/clarify/router.py` — Batched "Ask a Human" dispatcher (max 3–5 questions) for Slack, Jira comments, and GitHub comments, plus Jira mirror sync.
 - `orchestrator/policy.py` — Protected globs and the 10-file cap, shared by the edit hook and Gate B; per-repo override in `.sdlc/config.json`.
 - `orchestrator/gates/gate_a.py` + `gates/judge.py` — Gate A rules over a scale-aware LLM ambiguity scan (`orchestrator/llm.py`, headless Claude Sonnet).
@@ -24,7 +25,7 @@
 ### Agent Harness & Repo Configuration (`.claude/` & Root)
 - `CLAUDE.md` — Concise (<1 page) repo commands (`build`, `test`, `lint`), architecture map, and known pitfalls.
 - `.claude/skills/api-security/SKILL.md` — Institutional security and data-classification rules loaded during Design and Build.
-- `.claude/skills/sdlc-enrichment/SKILL.md` — Scale-aware rules for Bug repro-first, Feature `spec.md` + `/speckit.clarify`, and System vertical slicing.
+- `skills/sdlc-enrichment/SKILL.md` (plugin layout; was `.claude/skills/sdlc-enrichment/SKILL.md`) — Scale-aware rules for Bug repro-first, Feature `spec.md` + `/speckit.clarify`, and System vertical slicing.
 - `.claude/agents/verifier.md` — Scoped read/run subagent verifying behavior against `plan.md` without editing code.
 - `.claude/agents/code-simplifier.md` — Post-build subagent stripping unnecessary complexity before PR creation.
 - `hooks/pre_edit_guard.py` (plugin layout, wired in `hooks/hooks.json`; was `.claude/hooks/`) — Deterministic hook blocking edits to protected paths (`auth/`, `billing/`, `migrations/`, `infra/`, `terraform/`, `.github/workflows/`, `.claude/hooks/`) and requiring a failing test before bug-fix edits.
@@ -48,7 +49,7 @@
 1. **Slice 1 — State Machine, Webhook Ingress & Jira Sync:**
    Implement `store.py`, `machine.py`, and `webhooks.py` with signature verification, idempotent event handling, and bidirectional Jira MCP sync. Validate mid-build cancellation when `issue_updated` fires during `BUILDING`.
 2. **Slice 2 — MCP Context Hydrator & Gate A / Async "Ask a Human":**
-   Implement `mcp_client.py`, `sdlc-enrichment/SKILL.md`, and `clarify/router.py` with 24h/48h (and 1–2h P1) SLA timers. Verify zero idle compute when transitioning to `WAITING_FOR_HUMAN` and clean resume on reply webhooks.
+   Implement `mcp_client.py`, `sdlc-enrichment/SKILL.md`, and `clarify/router.py` with 24h/48h (and 1–2h P1) SLA timers. Verify zero idle compute when transitioning to `WAITING_FOR_HUMAN` and clean resume on reply webhooks. A clear bug with no recorded failing test waits in `GATE_A_EVAL` for the agent's repro (Slice 3); the reporter is only asked when the intent itself is unclear.
 3. **Slice 3 — Sandboxed Build Harness & Deterministic Hooks:**
    Add `CLAUDE.md`, `.claude/agents/`, `pre_edit_guard.py`, and `git worktree` runner isolation. Enforce the repro-first rule (bugs cannot edit app code until a failing test exists).
 4. **Slice 4 — Gate B In-Repo Scout, Agentic PR Review & Continuous Evals:**

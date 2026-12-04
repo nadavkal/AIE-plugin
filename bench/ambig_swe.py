@@ -1,21 +1,26 @@
-"""Paired Gate A run on Ambig-SWE: the same instances, once with the underspecified text, once with the full issue.
+"""Paired Gate A run on Ambig-SWE through the real pipeline: the same instances, once with the
+underspecified text, once with the full issue.
 
 A good gate asks on the underspecified arm, passes the full arm without asking, and reaches READY after
-one round of answers. Repro-first is OFF here (no SWE-bench Docker checkout in this slice).
+answers. The mock Jira holds only that arm's text; the full issue stays with the mock human.
+Repro-first is OFF here (no SWE-bench Docker checkout yet).
 
-Usage: python -m bench.ambig_swe --n 8
+Usage: python -m bench.ambig_swe --n 8 [--offset 0] [--check]
 """
 import argparse
 import json
+import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
+from orchestrator import pipeline
 from orchestrator.adapters.mock import mock_adapters
-from orchestrator.clarify import router
-from orchestrator.gates import gate_a, judge
+from orchestrator.gates import judge
 from orchestrator.llm import ask_json
-from orchestrator.state.machine import S, Ticket, fire
+from orchestrator.state.machine import S
+from orchestrator.state.store import Store
 
 HERE = Path(__file__).parent
 
@@ -26,33 +31,30 @@ one answer per question, in order."""
 
 
 def run_arm(row, arm):
+    key = f"{row['instance_id']}:{arm}"
     text = row[arm]
-    t = Ticket(f"{row['instance_id']}:{arm}")
-    adapters = mock_adapters()
-    cost, rounds = 0.0, []
-    fire(t, "hydrate")
-    fire(t, "intent_drafted")
-    answers = None
-    for _ in range(2):  # first look, then at most one look after answers
-        scan, c = judge.scan(text, "bug", answers)
-        cost += c
-        verdict, reasons, qs = gate_a.decide("bug", scan, require_repro=False)
-        rounds.append({"verdict": verdict, "reasons": reasons, "questions": qs})
-        if verdict == "ready" or answers is not None:
-            break
-        fire(t, "ambiguous")
-        threads = router.ask(t.key, qs, adapters)
-        reply, c = ask_json(HUMAN, f"ISSUE:\n{row['full']}\n\nQUESTIONS:\n{router.render(qs)}")
-        cost += c
-        answers = "\n".join(f"Q: {q['text']}\nA: {a}" for q, a in zip(qs, reply.get("answers", [])))
-        for ch, th in threads.items():
-            router.record_answer(t.key, ch, th, answers, adapters)
-        fire(t, "reply")  # -> HYDRATING with the answers
-        fire(t, "intent_drafted")
-    fire(t, rounds[-1]["verdict"])
-    return {"instance_id": row["instance_id"], "arm": arm, "asked": rounds[0]["verdict"] == "ambiguous",
-            "final_state": t.state.value, "rounds": rounds, "cost_usd": round(cost, 4),
-            "posts": {ch: len(a.posts) for ch, a in adapters.items()}}
+    cost = [0.0]
+
+    def scan(intent, scale):
+        out, c = judge.scan(intent, scale)
+        cost[0] += c
+        return out, c
+
+    with tempfile.TemporaryDirectory() as repo:
+        issue = {"summary": text.splitlines()[0][:120], "description": text, "type": "Bug"}
+        c = pipeline.Ctx(Store(), mock_adapters({key: issue}), Path(repo), scan, require_repro=False)
+        t = pipeline.ticket_ready(c, key)
+        while t.state == S.WAITING_FOR_HUMAN:
+            channel, thread = next(iter(t.threads.items()))
+            questions = "\n".join(p[2] for a in c.adapters.values() if hasattr(a, "posts")
+                                  for p in a.posts if p[0] == key and p[1] in t.threads.values())
+            reply, hc = ask_json(HUMAN, f"ISSUE:\n{row['full']}\n\nQUESTIONS:\n{questions}")
+            cost[0] += hc
+            t = pipeline.reply(c, thread, "\n".join(reply.get("answers", [])))
+        clar = Path(repo, ".sdlc", key, "clarifications.md")
+        return {"instance_id": row["instance_id"], "arm": arm, "asked": t.rounds > 0, "rounds": t.rounds,
+                "final_state": t.state.value, "cost_usd": round(cost[0], 4),
+                "clarifications": clar.read_text() if clar.exists() else ""}
 
 
 def main():
@@ -60,24 +62,28 @@ def main():
     ap.add_argument("--n", type=int, default=8)
     ap.add_argument("--offset", type=int, default=0)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--check", action="store_true", help="exit 1 unless underspecified ask rate > full ask rate")
     args = ap.parse_args()
-    rows = [json.loads(line) for line in (HERE / "data" / "sample.jsonl").read_text().splitlines()][args.offset: args.offset + args.n]
+    rows = [json.loads(line) for line in (HERE / "data" / "sample.jsonl").read_text().splitlines()]
+    rows = rows[args.offset: args.offset + args.n]
     jobs = [(r, arm) for r in rows for arm in ("underspecified", "full")]
-    with ThreadPoolExecutor(args.workers) as ex:
+    with ThreadPoolExecutor(args.workers) as ex:  # one Store per job: sqlite connections stay on their thread
         results = list(ex.map(lambda j: run_arm(*j), jobs))
 
     out = HERE / "results" / f"ambig_swe_{datetime.now(timezone.utc):%Y%m%dT%H%M%S}.jsonl"
     out.parent.mkdir(exist_ok=True)
     out.write_text("".join(json.dumps(r) + "\n" for r in results))
 
-    n = len(rows)
+    n, asked = len(rows), {}
     for arm in ("underspecified", "full"):
         rs = [r for r in results if r["arm"] == arm]
-        asked = sum(r["asked"] for r in rs)
+        asked[arm] = sum(r["asked"] for r in rs)
         ready = sum(r["final_state"] == S.READY_FOR_PLAN for r in rs)
-        resumed = sum(r["asked"] and r["final_state"] == S.READY_FOR_PLAN for r in rs)
-        print(f"{arm:15} asked {asked}/{n}  ready at end {ready}/{n}  ready after answers {resumed}/{asked}")
+        capped = sum(r["final_state"] == S.NEEDS_CLARIFICATION for r in rs)
+        print(f"{arm:15} asked {asked[arm]}/{n}  ready {ready}/{n}  needs-clarification {capped}/{n}")
     print(f"cost ${sum(r['cost_usd'] for r in results):.2f}  details: {out}")
+    if args.check and not asked["underspecified"] > asked["full"]:
+        sys.exit("FAIL: gate does not ask more on underspecified tickets than on full ones")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
+from uuid import uuid4
 
 
 class S(StrEnum):
@@ -25,6 +26,7 @@ TRANSITIONS = {
     (S.HYDRATING, "intent_drafted"): S.GATE_A_EVAL,
     (S.GATE_A_EVAL, "ready"): S.READY_FOR_PLAN,
     (S.GATE_A_EVAL, "ambiguous"): S.WAITING_FOR_HUMAN,
+    (S.GATE_A_EVAL, "round_cap"): S.NEEDS_CLARIFICATION,  # still unclear after MAX_ROUNDS of questions
     (S.WAITING_FOR_HUMAN, "reply"): S.HYDRATING,
     (S.WAITING_FOR_HUMAN, "sla_expired"): S.NEEDS_CLARIFICATION,
     (S.READY_FOR_PLAN, "plan_accepted"): S.BUILDING,
@@ -55,6 +57,9 @@ class Ticket:
     state: S = S.INGESTED
     entered_at: datetime = field(default_factory=now)
     reminded: bool = False
+    correlation_id: str = field(default_factory=lambda: str(uuid4()))
+    threads: dict = field(default_factory=dict)  # channel -> thread id of the open question batch
+    rounds: int = 0  # question batches sent so far
 
 
 class IllegalTransition(ValueError):

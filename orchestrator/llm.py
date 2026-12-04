@@ -8,11 +8,14 @@ MODEL = "sonnet"
 
 def ask_json(system: str, user: str, *, model=MODEL, budget_usd=0.5) -> tuple[dict, float]:
     r = subprocess.run(
-        ["claude", "-p", user, "--model", model, "--output-format", "json", "--tools", "",
+        ["claude", "-p", "--model", model, "--output-format", "json", "--tools", "",
          "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
          "--system-prompt", system, "--max-budget-usd", str(budget_usd)],
+        input=user,  # stdin, not argv: a prompt starting with "---" would parse as a flag
         capture_output=True, text=True, timeout=300,
     )
+    if not r.stdout.strip():
+        raise RuntimeError(f"claude exited {r.returncode} with no output: {r.stderr[-500:]}")
     out = json.loads(r.stdout)
     if out.get("is_error"):
         raise RuntimeError(f"claude call failed: {out.get('result')}")

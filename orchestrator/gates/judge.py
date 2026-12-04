@@ -1,8 +1,9 @@
 """Gate A ambiguity scan: the only model call in Gate A. gate_a.decide() applies the rules to its output."""
 from orchestrator.llm import ask_json
 
-SYSTEM = """You are the readiness gate of a software delivery pipeline. You see only the ticket, not the \
-code. Decide whether an engineer could resolve it without guessing what the reporter wants.
+SYSTEM = """You are the readiness gate of a software delivery pipeline. You see the ticket's intent \
+document (ticket text, log signals, some repo context and any answers so far), not the code. Decide \
+whether an engineer could resolve it without guessing what the reporter wants.
 
 {scale_rule}
 
@@ -25,10 +26,7 @@ SCALE_RULES = {
 }
 
 
-def scan(ticket: str, scale: str, answers: str | None = None) -> tuple[dict, float]:
-    user = f"TICKET:\n{ticket}"
-    if answers:
-        user += f"\n\nCLARIFICATIONS FROM THE REPORTER:\n{answers}"
-    out, cost = ask_json(SYSTEM.format(scale_rule=SCALE_RULES[scale]), user)
+def scan(intent: str, scale: str) -> tuple[dict, float]:
+    out, cost = ask_json(SYSTEM.format(scale_rule=SCALE_RULES[scale]), intent)
     out["clear"] = bool(out.get("clear"))
     return out, cost

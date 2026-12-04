@@ -1,35 +1,45 @@
 """SQLite store so a WAITING_FOR_HUMAN ticket survives with no process running."""
+import json
 import sqlite3
 from datetime import datetime
 
 from orchestrator.state.machine import S, Ticket
 
-SCHEMA = """CREATE TABLE IF NOT EXISTS tickets (
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tickets (
   jira_key TEXT PRIMARY KEY, priority TEXT, state TEXT, entered_at TEXT, reminded INTEGER,
-  correlation_id TEXT, artifact_commit_sha TEXT, clarification_thread_id TEXT)"""
+  correlation_id TEXT, threads TEXT, rounds INTEGER, artifact_commit_sha TEXT);
+CREATE TABLE IF NOT EXISTS threads (thread_id TEXT PRIMARY KEY, jira_key TEXT);
+"""
+COLS = "jira_key, priority, state, entered_at, reminded, correlation_id, threads, rounds"
 
 
 class Store:
     def __init__(self, path=":memory:"):
         self.db = sqlite3.connect(path)
-        self.db.execute(SCHEMA)
+        self.db.executescript(SCHEMA)
 
-    def put(self, t: Ticket, **extra):
+    def put(self, t: Ticket):
         self.db.execute(
-            "INSERT INTO tickets (jira_key, priority, state, entered_at, reminded) VALUES (?,?,?,?,?) "
-            "ON CONFLICT(jira_key) DO UPDATE SET priority=excluded.priority, state=excluded.state, "
-            "entered_at=excluded.entered_at, reminded=excluded.reminded",
-            (t.key, t.priority, t.state.value, t.entered_at.isoformat(), int(t.reminded)),
+            f"INSERT OR REPLACE INTO tickets ({COLS}) VALUES (?,?,?,?,?,?,?,?)",
+            (t.key, t.priority, t.state.value, t.entered_at.isoformat(), int(t.reminded),
+             t.correlation_id, json.dumps(t.threads), t.rounds),
         )
-        for col in ("correlation_id", "artifact_commit_sha", "clarification_thread_id"):
-            if col in extra:
-                self.db.execute(f"UPDATE tickets SET {col}=? WHERE jira_key=?", (extra[col], t.key))
+        self.db.executemany("INSERT OR REPLACE INTO threads VALUES (?,?)", [(th, t.key) for th in t.threads.values()])
         self.db.commit()
 
     def get(self, key: str) -> Ticket | None:
-        row = self.db.execute(
-            "SELECT jira_key, priority, state, entered_at, reminded FROM tickets WHERE jira_key=?", (key,)
-        ).fetchone()
-        if not row:
-            return None
-        return Ticket(row[0], row[1], S(row[2]), datetime.fromisoformat(row[3]), bool(row[4]))
+        row = self.db.execute(f"SELECT {COLS} FROM tickets WHERE jira_key=?", (key,)).fetchone()
+        return self._ticket(row) if row else None
+
+    def key_for_thread(self, thread_id: str) -> str | None:
+        row = self.db.execute("SELECT jira_key FROM threads WHERE thread_id=?", (thread_id,)).fetchone()
+        return row[0] if row else None
+
+    def waiting(self) -> list[Ticket]:
+        rows = self.db.execute(f"SELECT {COLS} FROM tickets WHERE state=?", (S.WAITING_FOR_HUMAN.value,))
+        return [self._ticket(r) for r in rows]
+
+    @staticmethod
+    def _ticket(r):
+        return Ticket(r[0], r[1], S(r[2]), datetime.fromisoformat(r[3]), bool(r[4]), r[5], json.loads(r[6]), r[7])
