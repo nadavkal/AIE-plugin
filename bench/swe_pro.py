@@ -10,6 +10,7 @@ Usage:
   python -m bench.swe_pro baseline <n>      # no model: gold must resolve, empty patch must not
   python -m bench.swe_pro run <n> [id ...]  # the pipeline on the first n baseline-clean candidates (paid);
                                             # id substrings pick specific ones
+  python -m bench.swe_pro fresh <n>         # baseline + run n never-run candidates, image removed after each (paid)
 Candidates: a seeded pick written to bench/data/swe_pro_candidates.json by `select`.
 """
 import ast
@@ -122,26 +123,31 @@ def candidates():
 
 
 def baseline(n):
-    log = CACHE / "baseline.jsonl"
     clean = []
     for row in candidates():
         if len(clean) == n:
             break
         subprocess.run(["docker", "pull", "-q", "--platform", "linux/amd64", image(row)], capture_output=True)
-        gold, empty = grade(row, row["patch"]), grade(row, "")
-        ok = gold["resolved"] and not empty["resolved"]
-        rec = {"instance_id": row["instance_id"], "gold": gold, "empty": empty, "clean": ok}
-        with open(log, "a") as f:
-            f.write(json.dumps(rec) + "\n")
-        print(("CLEAN  " if ok else "REPLACE") + f" {row['instance_id'][:80]} gold={gold['resolved']} empty={empty['resolved']}"
-              + ("" if ok else f" {gold.get('missing') or gold.get('error', '')[:200]}"))
-        if ok:
+        if check_clean(row):
             clean.append(row["instance_id"])
     f = CACHE / "clean.json"  # merge: a smaller later baseline must not drop earlier clean ids
     old = json.loads(f.read_text()) if f.exists() else []
     f.write_text(json.dumps(old + [i for i in clean if i not in old]))
-    print(f"{len(clean)} clean of {n} wanted; log {log}")
+    print(f"{len(clean)} clean of {n} wanted")
     return clean
+
+
+def check_clean(row) -> bool:
+    """Gold must resolve and the empty patch must not; logged to baseline.jsonl. The image must be pulled."""
+    log = CACHE / "baseline.jsonl"
+    gold, empty = grade(row, row["patch"]), grade(row, "")
+    ok = gold["resolved"] and not empty["resolved"]
+    rec = {"instance_id": row["instance_id"], "gold": gold, "empty": empty, "clean": ok}
+    with open(log, "a") as f:
+        f.write(json.dumps(rec) + "\n")
+    print(("CLEAN  " if ok else "REPLACE") + f" {row['instance_id'][:80]} gold={gold['resolved']} empty={empty['resolved']}"
+          + ("" if ok else f" {gold.get('missing') or gold.get('error', '')[:200]}"))
+    return ok
 
 
 RUN_SH = """#!/bin/sh
@@ -250,6 +256,34 @@ def run_one(row, cap_s=3600) -> dict:
     return res
 
 
+def fresh(n, pool=60):
+    """Baseline then run n candidates never run before, one at a time, removing each image after
+    (each is ~4 GB). The candidate list grows to `pool`; the seeded order keeps earlier picks first."""
+    if len(json.loads(CANDIDATES.read_text())) < pool:
+        CANDIDATES.write_text(json.dumps([r["instance_id"] for r in select(load_rows(), pool)], indent=1))
+    out = CACHE / "runs.jsonl"
+    done = {json.loads(l)["instance_id"] for l in out.read_text().splitlines()} if out.exists() else set()
+    ran = 0
+    for row in candidates():
+        if ran == n:
+            break
+        if row["instance_id"] in done:
+            continue
+        subprocess.run(["docker", "pull", "-q", "--platform", "linux/amd64", image(row)], capture_output=True)
+        try:
+            if not check_clean(row):
+                continue
+            res = run_one(row)
+            with open(out, "a") as f:
+                f.write(json.dumps(res) + "\n")
+            ran += 1
+            print(f"{res['bucket']:22} {res['instance_id'][9:70]} {res['minutes']}m agent ${res['agent_usd']} judge ${res['judge_usd']}",
+                  flush=True)
+        finally:
+            subprocess.run(["docker", "rmi", "-f", image(row)], capture_output=True)
+    print(f"ran {ran}; details: {out}")
+
+
 def run(n, ids=()):
     clean = set(json.loads((CACHE / "clean.json").read_text()))
     rows = [r for r in candidates() if r["instance_id"] in clean and (not ids or any(i in r["instance_id"] for i in ids))][:n]
@@ -264,9 +298,11 @@ def run(n, ids=()):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3 or sys.argv[1] not in ("baseline", "run"):
+    if len(sys.argv) < 3 or sys.argv[1] not in ("baseline", "run", "fresh"):
         sys.exit(__doc__)
     if sys.argv[1] == "run":
         run(int(sys.argv[2]), sys.argv[3:])  # optional id substrings pick instances
+    elif sys.argv[1] == "fresh":
+        fresh(int(sys.argv[2]))
     else:
         baseline(int(sys.argv[2]))
