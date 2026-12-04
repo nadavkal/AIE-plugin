@@ -8,7 +8,8 @@ the run script on selected_test_files_to_run, parse. Resolved = every FAIL_TO_PA
 
 Usage:
   python -m bench.swe_pro baseline <n>      # no model: gold must resolve, empty patch must not
-  python -m bench.swe_pro run <n>           # the pipeline on the first n baseline-clean candidates (paid)
+  python -m bench.swe_pro run <n> [id ...]  # the pipeline on the first n baseline-clean candidates (paid);
+                                            # id substrings pick specific ones
 Candidates: a seeded pick written to bench/data/swe_pro_candidates.json by `select`.
 """
 import ast
@@ -247,9 +248,9 @@ def run_one(row, cap_s=3600) -> dict:
     return res
 
 
-def run(n):
+def run(n, ids=()):
     clean = set(json.loads((CACHE / "clean.json").read_text()))
-    rows = [r for r in candidates() if r["instance_id"] in clean][:n]
+    rows = [r for r in candidates() if r["instance_id"] in clean and (not ids or any(i in r["instance_id"] for i in ids))][:n]
     out = CACHE / "runs.jsonl"
     for row in rows:
         res = run_one(row)
@@ -263,4 +264,7 @@ def run(n):
 if __name__ == "__main__":
     if len(sys.argv) < 3 or sys.argv[1] not in ("baseline", "run"):
         sys.exit(__doc__)
-    {"baseline": baseline, "run": run}[sys.argv[1]](int(sys.argv[2]))
+    if sys.argv[1] == "run":
+        run(int(sys.argv[2]), sys.argv[3:])  # optional id substrings pick instances
+    else:
+        baseline(int(sys.argv[2]))
