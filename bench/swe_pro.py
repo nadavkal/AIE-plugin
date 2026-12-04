@@ -232,6 +232,8 @@ def run_one(row, cap_s=3600) -> dict:
             signal.alarm(0)
         res = {"instance_id": iid, "type": tk["type"], "state": state, "err": err, "minutes": round((time.time() - t0) / 60, 1),
                "agent_usd": round(sum(c.costs), 3), "judge_usd": round(judge_cost[0], 3)}
+        posts = c.adapters["jira"].posts
+        res["last_jira"] = posts[-1][2][:2000] if posts else ""  # why a build was rejected or stopped
         log = repo / ".sdlc" / key / "routing.jsonl"
         res["routing"] = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
         if state == "GATE_B_EVAL":
