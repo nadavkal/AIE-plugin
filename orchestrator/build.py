@@ -58,26 +58,37 @@ def drive(c, key, max_steps=4):
 
 
 def repro(c, t):
+    """Agent writes a failing test; the runner records it. A test that passes or errors at base gets one
+    retry with the reason; only the agent saying it cannot reproduce goes to the reporter."""
     wt = _prepare(c, t)
-    res = c.agent(wt, REPRO.format(key=t.key, run=runner.RUN_TESTS), tools=TOOLS_REPRO, budget_usd=c.budget_usd)
-    c.costs.append(res["cost"])
-    out = res["out"] or {}
-    app = [f for f in runner.changed(wt) if not is_test(f)]
-    if app:
+    prompt = REPRO.format(key=t.key, run=runner.RUN_TESTS)
+    for attempt in (1, 2):
+        res = c.agent(wt, prompt, tools=TOOLS_REPRO, budget_usd=c.budget_usd)
+        c.costs.append(res["cost"])
+        out = res["out"] or {}
+        if out.get("status") == "cannot_reproduce" or (out.get("status") != "reproduced" and attempt == 2):
+            runner.discard(wt)
+            return _ask_repro(c, t, out.get("missing") or res["text"][-300:] or "no repro produced")
+        app = [f for f in runner.changed(wt) if not is_test(f)]
+        if app:
+            why = f"your attempt changed non-test files ({', '.join(app)}); change test files only"
+        elif out.get("status") != "reproduced":
+            why = "you did not report a reproduced test"
+        else:
+            runner.write_wrapper(wt, c.test_cmd)
+            rec = record(t.key, [runner.RUN_TESTS, *shlex.split(out.get("test_args", ""))], root=wt)
+            _sync_back(c, wt, t.key, "repro.json")
+            if rec["status"] == "failing":
+                sha = runner.commit(wt, f"test: reproduce {t.key}")
+                fire(t, "ready")
+                c.adapters["jira"].post(t.key, f"Reproduced with a failing test ({sha[:10]} on {runner.branch(t.key)}).")
+                c.store.put(t)
+                return t
+            why = f"the runner ran your test and it was {rec['status']}, not failing:\n{rec['tail'][-800:]}"
         runner.discard(wt)
-        return _ask_repro(c, t, f"the repro attempt changed non-test files ({', '.join(app)})")
-    if out.get("status") != "reproduced":
-        runner.discard(wt)
-        return _ask_repro(c, t, out.get("missing") or res["text"][-300:] or "no repro produced")
-    rec = record(t.key, [runner.RUN_TESTS, *shlex.split(out.get("test_args", ""))], root=wt)
-    _sync_back(c, wt, t.key, "repro.json")
-    if rec["status"] != "failing":
-        runner.discard(wt)
-        return _ask_repro(c, t, f"the agent's test did not fail cleanly (status {rec['status']})")
-    sha = runner.commit(wt, f"test: reproduce {t.key}")
-    fire(t, "ready")
-    c.adapters["jira"].post(t.key, f"Reproduced with a failing test ({sha[:10]} on {runner.branch(t.key)}).")
-    c.store.put(t)
+        if attempt == 2:
+            return _ask_repro(c, t, why.split(":")[0])
+        prompt = REPRO.format(key=t.key, run=runner.RUN_TESTS) + f"\n\nA previous attempt was rejected: {why}"
     return t
 
 
@@ -109,11 +120,13 @@ def plan_accepted(c, key):
 
 def build(c, t):
     wt = _prepare(c, t)
-    repro_rec = json.loads(Path(wt, ".sdlc", t.key, "repro.json").read_text()) if t.scale == "bug" else None
+    # Read the record from the orchestrator's copy, not the worktree the agent works in.
+    repro_rec = json.loads(Path(c.repo, ".sdlc", t.key, "repro.json").read_text()) if t.scale == "bug" else None
     repro_args = repro_rec["cmd"][1:] if repro_rec else []
     prompt = BUILD.format(key=t.key, run=runner.RUN_TESTS, repro_args=shlex.join(repro_args))
     res = c.agent(wt, prompt, tools=TOOLS_BUILD, budget_usd=c.budget_usd, on_start=lambda pid: c.store.set_run(t.key, pid))
     c.costs.append(res["cost"])
+    c.store.set_run(t.key, None)  # agent is gone: a later cancel must not signal a recycled pid
     now = c.store.get(t.key)
     if now is None or now.state != S.BUILDING:
         return now  # cancelled mid-build (issue_updated); its worktree is already gone
@@ -127,12 +140,15 @@ def build(c, t):
         problems.append("agent: " + (out.get("why") or res["text"][-300:]))
     if not files:
         problems.append("no changes")
+    elif repro_rec and all(is_test(f) or f.endswith("conftest.py") for f in files):
+        problems.append("a bug fix must change app code, not only tests")
     if not problems and repro_rec:
+        runner.write_wrapper(wt, c.test_cmd)
         v = record(t.key, repro_rec["cmd"], root=wt, name="verify.json")
         _sync_back(c, wt, t.key, "verify.json")
         if v["status"] != "passing":
             problems.append(f"repro test still {v['status']}")
-    if not problems and out.get("test_args") and runner.run_tests(wt, shlex.split(out["test_args"])) != 0:
+    if not problems and out.get("test_args") and runner.run_tests(wt, shlex.split(out["test_args"]), c.test_cmd) != 0:
         problems.append("existing tests the agent ran now fail")
     if problems:
         runner.discard(wt)

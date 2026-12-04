@@ -69,7 +69,7 @@ def test_agent_cannot_write_repro_record(tmp_path):
     assert code == 2 and "orchestrator/repro.py" in err
 
 
-@pytest.mark.parametrize("path", [".sdlc/config.json", ".sdlc/active.json", ".sdlc/K-1/intent.md", ".sdlc/K-1/clarifications.md"])
+@pytest.mark.parametrize("path", [".sdlc/config.json", ".sdlc/active.json", ".sdlc/K-1/intent.md", ".sdlc/K-1/clarifications.md", ".sdlc/run-tests", ".sdlc/K-1/verify.json", ".sdlc/K-1/plan.md"])
 def test_agent_cannot_edit_control_files(tmp_path, path):
     code, err = edit(tmp_path, path)
     assert code == 2 and "orchestrator" in err

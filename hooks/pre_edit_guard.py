@@ -11,20 +11,17 @@ sys.path.insert(0, str(PLUGIN_ROOT))
 from orchestrator.policy import is_protected, is_test, load  # noqa: E402
 
 REPRO = f"python3 {PLUGIN_ROOT / 'orchestrator' / 'repro.py'}"
-CONTROL_FILES = {".sdlc/config.json", ".sdlc/active.json"}  # editing these would switch the guard off
 
 
 def check(rel, root: Path):
-    if rel in CONTROL_FILES:
-        return f"{rel} is pipeline control state; only the orchestrator changes it"
-    if rel.startswith(".sdlc/") and rel.endswith("/repro.json"):
-        return f"repro.json is written only by `{REPRO} <KEY> -- <test cmd>`"
-    if rel.startswith(".sdlc/") and rel.endswith(("/intent.md", "/clarifications.md")):
-        return f"{rel} records the reporter's words; only the orchestrator writes it"
+    if rel.startswith(".sdlc/") and not rel.endswith("/spec.md"):
+        if rel.endswith("/repro.json"):
+            return f"repro.json is written only by `{REPRO} <KEY> -- <test cmd>`"
+        return f"{rel} is pipeline state (ticket, answers, test wrapper); only the orchestrator writes it"
     if is_protected(rel, load(root)["protected"]):
         return f"{rel} is a protected path; this change needs human approval"
     active = root / ".sdlc" / "active.json"
-    if active.exists() and not rel.startswith(".sdlc/") and not is_test(rel):
+    if active.exists() and not is_test(rel):
         t = json.loads(active.read_text())
         if t.get("scale") == "bug":
             repro = root / ".sdlc" / t["jira_key"] / "repro.json"

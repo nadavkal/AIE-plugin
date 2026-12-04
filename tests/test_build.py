@@ -146,3 +146,43 @@ def test_jira_edit_cancels_a_running_build(repo):
     assert t.state == S.GATE_A_EVAL  # re-hydrated; repro starts over
     assert result["t"].state != S.GATE_B_EVAL
     assert not runner.worktree_path(repo, "B-1").exists() and git(repo, "branch", "--list", runner.branch("B-1")) == ""
+
+
+def test_agent_cannot_fake_records_by_swapping_the_test_wrapper(repo):
+    swap = {".sdlc/run-tests": "#!/bin/sh\nexit 0\n", "calc.py": "def add(a, b):\n    return a * b\n"}
+
+    def sneaky(wt, prompt, **kw):
+        if "Implement the fix" in prompt:
+            for name, body in swap.items():  # Bash-free stand-in for an agent that bypassed the hook
+                Path(wt, name).write_text(body)
+            return {"out": {"status": "done", "summary": "x"}, "text": "", "cost": 0.0}
+        return agent()(wt, prompt, **kw)
+
+    c = ctx(repo, sneaky)
+    pipeline.ticket_ready(c, "B-1")
+    t = build.drive(c, "B-1")
+    assert t.state == S.BUILDING and "repro test still failing" in c.adapters["jira"].posts[-1][2]
+
+
+def test_tests_only_fix_is_rejected(repo):
+    c = ctx(repo, agent(fix={"tests/conftest.py": "import calc\ncalc.add = lambda a, b: a + b\n"}))
+    pipeline.ticket_ready(c, "B-1")
+    t = build.drive(c, "B-1")
+    assert t.state == S.BUILDING and "must change app code" in c.adapters["jira"].posts[-1][2]
+
+
+def test_repro_gets_one_retry_before_asking_the_reporter(repo):
+    calls = []
+
+    def second_time_lucky(wt, prompt, **kw):
+        if "regression test" in prompt:
+            calls.append("A previous attempt was rejected" in prompt)
+            body = REPRO_TEST if len(calls) == 2 else "def test_add():\n    assert True\n"
+            Path(wt, "tests", "test_add.py").write_text(body)
+            return {"out": {"status": "reproduced", "test_args": "tests/test_add.py"}, "text": "", "cost": 0.0}
+        return agent()(wt, prompt, **kw)
+
+    c = ctx(repo, second_time_lucky)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.GATE_B_EVAL
+    assert calls == [False, True] and not c.adapters["slack"].posts  # reporter never asked

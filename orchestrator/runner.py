@@ -46,11 +46,17 @@ def create_worktree(repo, key, test_cmd) -> Path:
     if ".sdlc/" not in (exclude.read_text() if exclude.exists() else ""):
         with open(exclude, "a") as f:
             f.write("\n.sdlc/\n")
-    wrapper = wt / ".sdlc" / "run-tests"
+    write_wrapper(wt, test_cmd)
+    return wt
+
+
+def write_wrapper(wt, test_cmd):
+    """(Re)write ./.sdlc/run-tests. Called again right before every runner-side test run, so an agent
+    that rewrote the wrapper cannot fake the repro or verify records."""
+    wrapper = Path(wt, ".sdlc", "run-tests")
     wrapper.parent.mkdir(exist_ok=True)
     wrapper.write_text(f'#!/bin/sh\nexec {test_cmd} "$@"\n')
     wrapper.chmod(0o755)
-    return wt
 
 
 def remove_worktree(repo, key):
@@ -85,8 +91,9 @@ def run_agent(wt, prompt, *, tools, budget_usd=2.0, timeout=1800, on_start=None)
            "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
            "--permission-mode", "acceptEdits", "--tools", *tools, "--allowedTools", *allowed,
            "--max-budget-usd", str(budget_usd)]
+    env = {**os.environ, "AIE_SANDBOX": "1"}  # turns on hooks/sandbox_guard.py for this run only
     p = subprocess.Popen(cmd, cwd=wt, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         text=True, start_new_session=True)
+                         text=True, start_new_session=True, env=env)
     if on_start:
         on_start(p.pid)
     try:
@@ -115,5 +122,6 @@ def kill(pid):
         pass
 
 
-def run_tests(wt, args) -> int:
+def run_tests(wt, args, test_cmd) -> int:
+    write_wrapper(wt, test_cmd)
     return subprocess.run([RUN_TESTS, *args], cwd=wt, capture_output=True, text=True).returncode

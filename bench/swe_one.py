@@ -31,7 +31,7 @@ def sh(cmd, cwd=None, check=True):
 
 def test_cmd(image):
     inner = "source /opt/miniconda3/etc/profile.d/conda.sh && conda activate testbed && python bin/test -C \"$@\""
-    return (f'docker run --rm --platform linux/amd64 --network none -v "$PWD":/testbed -w /testbed {image} '
+    return (f'docker run --rm --platform linux/amd64 --network none -v "$PWD":/testbed -v "$PWD/.sdlc":/testbed/.sdlc:ro -w /testbed {image} '
             f"bash -c '{inner}' _")
 
 
