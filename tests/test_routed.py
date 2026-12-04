@@ -246,7 +246,7 @@ def test_last_json_ignores_braces_in_prose():
     text = "A string starting with `{` parses to a dict, e.g. {'a': 1}.\n\n{\"status\": \"done\"}"
     assert last_json(text) == {"status": "done"}
     assert last_json('Fixed it.\n```json\n{"status": "blocked", "why": "x {y}"}\n```') == {"status": "blocked", "why": "x {y}"}
-    assert last_json('{"status": "done"} then more prose') is None
+    assert last_json('```json\n{"verdict": "FAIL", "reasons": ["a {b"]}\n```\nThat is my review.') == {"verdict": "FAIL", "reasons": ["a {b"]}
 
 
 def test_check_on_a_test_file_the_task_edits_is_not_vacuous(repo):

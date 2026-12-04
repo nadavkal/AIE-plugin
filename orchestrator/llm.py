@@ -27,15 +27,16 @@ def ask_json(system: str, user: str, *, model=MODEL, budget_usd=0.5) -> tuple[di
 
 
 def last_json(text):
-    """The JSON object that ends the reply (a ```json fence is fine), or None. Prose before it may hold
-    braces of its own (code like `{'a': 1}`), so a greedy first-{-to-last-} match is not used."""
-    tail = text.rstrip().removesuffix("```").rstrip()
-    dec = json.JSONDecoder()
-    for i in reversed([m.start() for m in re.finditer(r"\{", tail)]):
+    """The last top-level JSON object in the reply, or None. Prose around it may hold braces of its own
+    (code like `{'a': 1}`), so a greedy first-{-to-last-} match is not used."""
+    dec, spans = json.JSONDecoder(), []
+    for m in re.finditer(r"\{", text):
+        if spans and m.start() < spans[-1][1]:
+            continue  # inside an object already found
         try:
-            obj, end = dec.raw_decode(tail, i)
+            obj, end = dec.raw_decode(text, m.start())
         except json.JSONDecodeError:
             continue
-        if end == len(tail) and isinstance(obj, dict):
-            return obj
-    return None
+        if isinstance(obj, dict):
+            spans.append((m.start(), end, obj))
+    return spans[-1][2] if spans else None
