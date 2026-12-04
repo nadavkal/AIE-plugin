@@ -1,0 +1,264 @@
+"""SWE-bench Pro (v1, public set) through the pipeline, graded with the official recipe.
+
+Data: ScaleAI/SWE-bench_Pro, config v1, test split (731). Images: jefzda/sweap-images:<dockerhub_tag>.
+Grader: scaleapi/SWE-bench_Pro-os swe_bench_pro_eval.py. Per instance its run_scripts/<id>/run_script.sh
+and parser.py, and the ENV lines of its two Dockerfiles. In a fresh container (network off): reset /app to
+base, apply the patch, run the last line of before_repo_set_cmd (checks out the official test files), run
+the run script on selected_test_files_to_run, parse. Resolved = every FAIL_TO_PASS and PASS_TO_PASS passed.
+
+Usage:
+  python -m bench.swe_pro baseline <n>      # no model: gold must resolve, empty patch must not
+  python -m bench.swe_pro run <n>           # the pipeline on the first n baseline-clean candidates (paid)
+Candidates: a seeded pick written to bench/data/swe_pro_candidates.json by `select`.
+"""
+import ast
+import json
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).parent
+CACHE = Path.home() / ".cache" / "aie-swe-pro"
+HARNESS = "https://raw.githubusercontent.com/scaleapi/SWE-bench_Pro-os/main"
+CANDIDATES = HERE / "data" / "swe_pro_candidates.json"
+TEST_TIMEOUT = 1800
+
+
+def lst(s):
+    return ast.literal_eval(s) if s else []  # fields are Python list literals; never eval()
+
+
+def image(row):
+    return f"jefzda/sweap-images:{row['dockerhub_tag']}"
+
+
+def fetch(path) -> str:
+    dst = CACHE / "harness" / path
+    if not dst.exists():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(f"{HARNESS}/{path}", timeout=60) as r:
+            dst.write_bytes(r.read())
+    return dst.read_text()
+
+
+def workspace(row, patch: str, root: Path) -> Path:
+    """Official workspace: patch.diff, run_script.sh, parser.py, entryscript.sh."""
+    iid = row["instance_id"]
+    ws = root / "workspace"
+    ws.mkdir(parents=True, exist_ok=True)
+    envs = [line.strip().replace("ENV", "export", 1)
+            for kind in ("base_dockerfile", "instance_dockerfile")
+            for line in fetch(f"dockerfiles/{kind}/{iid}/Dockerfile").splitlines() if line.strip().startswith("ENV")]
+    (ws / "patch.diff").write_text(patch)
+    (ws / "run_script.sh").write_text(fetch(f"run_scripts/{iid}/run_script.sh"))
+    (ws / "parser.py").write_text(fetch(f"run_scripts/{iid}/parser.py"))
+    (ws / "entryscript.sh").write_text("\n".join([
+        *envs, "cd /app", f"git reset --hard {row['base_commit']}", f"git checkout {row['base_commit']}",
+        "git apply -v /workspace/patch.diff", row["before_repo_set_cmd"].strip().split("\n")[-1],
+        f"bash /workspace/run_script.sh {','.join(lst(row['selected_test_files_to_run']))} "
+        "> /workspace/stdout.log 2> /workspace/stderr.log",
+        "python /workspace/parser.py /workspace/stdout.log /workspace/stderr.log /workspace/output.json", ""]))
+    return ws
+
+
+def grade(row, patch: str) -> dict:
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = workspace(row, patch, Path(tmp))
+        r = subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none",
+                            "-v", f"{ws}:/workspace", image(row), "-c", "bash /workspace/entryscript.sh"],
+                           capture_output=True, text=True, timeout=TEST_TIMEOUT)
+        out = ws / "output.json"
+        if not out.exists():
+            return {"resolved": False, "error": (r.stdout + r.stderr)[-500:]}
+        passed = {t["name"] for t in json.loads(out.read_text())["tests"] if t["status"] == "PASSED"}
+    need = set(lst(row["fail_to_pass"])) | set(lst(row["pass_to_pass"]))
+    return {"resolved": need <= passed, "missing": sorted(need - passed)[:5], "need": len(need)}
+
+
+def select(rows, n=12, seed=7):
+    """Seeded round-robin over the Python repos, gold patches clear of protected paths."""
+    sys.path.insert(0, str(HERE.parent))
+    from orchestrator.policy import DEFAULT_PROTECTED, is_protected
+    files = lambda p: re.findall(r"^diff --git a/(\S+)", p, re.M)
+    py = [r for r in rows if r["repo_language"] == "python"]
+    ok = [r for r in py if not any(is_protected(f, DEFAULT_PROTECTED) for f in files(r["patch"]))]
+    rng, by = random.Random(seed), {}
+    for r in sorted(ok, key=lambda r: r["instance_id"]):
+        by.setdefault(r["repo"], []).append(r)
+    for repo in sorted(by):
+        rng.shuffle(by[repo])
+    order = [by[repo][i] for i in range(n // len(by) + 1) for repo in sorted(by)][:n]
+    print(f"python {len(py)}, dropped for protected paths {len(py) - len(ok)}, candidates {len(order)}")
+    return order
+
+
+def load_rows():
+    dst = CACHE / "v1.json"
+    if not dst.exists():
+        rows = []
+        for off in range(0, 800, 100):
+            url = (f"https://datasets-server.huggingface.co/rows?dataset=ScaleAI/SWE-bench_Pro&config=v1"
+                   f"&split=test&offset={off}&length=100")
+            with urllib.request.urlopen(url, timeout=60) as r:
+                rows += [x["row"] for x in json.load(r)["rows"]]
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(json.dumps(rows))
+    return json.loads(dst.read_text())
+
+
+def candidates():
+    if not CANDIDATES.exists():
+        rows = select(load_rows())
+        CANDIDATES.write_text(json.dumps([r["instance_id"] for r in rows], indent=1))
+    ids = json.loads(CANDIDATES.read_text())
+    by_id = {r["instance_id"]: r for r in load_rows()}
+    return [by_id[i] for i in ids]
+
+
+def baseline(n):
+    log = CACHE / "baseline.jsonl"
+    clean = []
+    for row in candidates():
+        if len(clean) == n:
+            break
+        subprocess.run(["docker", "pull", "-q", "--platform", "linux/amd64", image(row)], capture_output=True)
+        gold, empty = grade(row, row["patch"]), grade(row, "")
+        ok = gold["resolved"] and not empty["resolved"]
+        rec = {"instance_id": row["instance_id"], "gold": gold, "empty": empty, "clean": ok}
+        with open(log, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+        print(("CLEAN  " if ok else "REPLACE") + f" {row['instance_id'][:80]} gold={gold['resolved']} empty={empty['resolved']}"
+              + ("" if ok else f" {gold.get('missing') or gold.get('error', '')[:200]}"))
+        if ok:
+            clean.append(row["instance_id"])
+    (CACHE / "clean.json").write_text(json.dumps(clean))
+    print(f"{len(clean)} clean of {n} wanted; log {log}")
+    return clean
+
+
+RUN_SH = """#!/bin/sh
+# ./.sdlc/run-tests <pytest args>, from the ticket worktree. Applies the worktree's changes to the image's own
+# /app (so everything the image built stays in place), drops /app/.git, runs the official run_script.sh.
+git add -A -- . >/dev/null 2>&1
+git diff --cached --binary {root} > .sdlc/agent.diff
+exec docker run --rm --platform linux/amd64 --network none -v "$PWD/.sdlc:/workspace:ro" {image} \\
+  -c '. /workspace/env.sh; cd /app && git reset -q --hard {base} && git clean -qfd && git apply /workspace/agent.diff \\
+      && rm -rf .git && bash /workspace/run_script.sh "$@"' _ "$@"
+"""
+
+
+def extract(row, root: Path) -> Path:
+    """The repo at base_commit from the image, as a fresh one-commit git repo (no history to leak)."""
+    repo = root / "repo"
+    repo.mkdir(parents=True)
+    tar = subprocess.Popen(["docker", "run", "--rm", "--platform", "linux/amd64", image(row), "-c",
+                            f"cd /app && git reset -q --hard {row['base_commit']} && git clean -qfd && tar --exclude=./.git -cf - ."],
+                           stdout=subprocess.PIPE)
+    subprocess.run(["tar", "-x", "-C", str(repo)], stdin=tar.stdout, check=True)
+    tar.wait()
+    for cmd in (["git", "init", "-q", "-b", "main"], ["git", "add", "-A"],
+                ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]):
+        subprocess.run(cmd, cwd=repo, check=True, capture_output=True)
+    return repo
+
+
+def ticket(row) -> dict:
+    """The ticket the pipeline sees: problem statement, requirements, interface (the standard Pro agent input)."""
+    text = (row["problem_statement"].strip() + "\n\n## Requirements\n" + (row.get("requirements") or "").strip()
+            + "\n\n## Interface\n" + (row.get("interface") or "").strip())
+    kind = "Bug" if any(x.endswith("_bug") for x in lst(row["issue_specificity"])) else "Story"
+    return {"summary": row["problem_statement"].strip().splitlines()[0][:120], "description": text, "type": kind}
+
+
+def run_one(row, cap_s=3600) -> dict:
+    import signal
+    import time
+    sys.path.insert(0, str(HERE.parent))
+    from bench.ambig_swe import answer
+    from orchestrator import build, pipeline, runner
+    from orchestrator.adapters.mock import mock_adapters
+    from orchestrator.gates import judge
+    from orchestrator.state.machine import S
+    from orchestrator.state.store import Store
+
+    key, t0, judge_cost = "PRO-1", time.time(), [0.0]
+
+    def scan(text, scale):
+        out, c = judge.scan(text, scale)
+        judge_cost[0] += c
+        return out, c
+
+    def timeout(*a):
+        raise TimeoutError
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        repo = extract(row, tmp)
+        rootc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+        tools = tmp / "tools"
+        tools.mkdir()
+        (tools / "run.sh").write_text(RUN_SH.format(root=rootc, image=image(row), base=row["base_commit"]))
+        iid = row["instance_id"]
+        envs = [line.strip().replace("ENV", "export", 1) for kind in ("base_dockerfile", "instance_dockerfile")
+                for line in fetch(f"dockerfiles/{kind}/{iid}/Dockerfile").splitlines() if line.strip().startswith("ENV")]
+        tk = ticket(row)
+        c = pipeline.Ctx(Store(), mock_adapters({key: tk}), repo, scan, test_cmd=f"sh {tools / 'run.sh'}", budget_usd=2.0)
+        signal.signal(signal.SIGALRM, timeout)
+        signal.alarm(cap_s)
+        state, err = None, ""
+        try:
+            t = pipeline.ticket_ready(c, key)
+            for _ in range(6):
+                if t.state == S.WAITING_FOR_HUMAN:
+                    t, hc = answer(c, t, tk["description"])
+                    judge_cost[0] += hc
+                wt = runner.create_worktree(repo, key, c.test_cmd)
+                (wt / ".sdlc" / "env.sh").write_text("\n".join(envs) + "\n")
+                shutil.copy(CACHE / "harness" / "run_scripts" / iid / "run_script.sh", wt / ".sdlc" / "run_script.sh")
+                if t.state == S.READY_FOR_PLAN and (repo / ".sdlc" / key / "plan.md").exists():
+                    t = build.plan_accepted(c, key)  # bench stands in for the engineer who accepts feature plans
+                t = build.drive(c, key)
+                if t.state in (S.GATE_B_EVAL, S.NEEDS_CLARIFICATION) or (t.state == S.BUILDING and "Build rejected" in c.adapters["jira"].posts[-1][2]):
+                    break
+            state = t.state.value
+        except TimeoutError:
+            state, err = "TIMEOUT", f"cap {cap_s}s"
+        finally:
+            signal.alarm(0)
+        res = {"instance_id": iid, "type": tk["type"], "state": state, "err": err, "minutes": round((time.time() - t0) / 60, 1),
+               "agent_usd": round(sum(c.costs), 3), "judge_usd": round(judge_cost[0], 3)}
+        log = repo / ".sdlc" / key / "routing.jsonl"
+        res["routing"] = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+        if state == "GATE_B_EVAL":
+            patch = subprocess.run(["git", "diff", "--binary", rootc, runner.branch(key)], cwd=repo,
+                                   capture_output=True, text=True).stdout
+            res["grade"] = grade(row, patch)
+        runner.remove_worktree(repo, key)
+    res["bucket"] = (("resolved" if res["grade"]["resolved"] else "built, not resolved") if "grade" in res else
+                     {"WAITING_FOR_HUMAN": "gate-stopped", "NEEDS_CLARIFICATION": "gate-stopped",
+                      "GATE_A_EVAL": "no repro", "BUILDING": "build rejected", "TIMEOUT": "timeout"}.get(state, state))
+    return res
+
+
+def run(n):
+    clean = set(json.loads((CACHE / "clean.json").read_text()))
+    rows = [r for r in candidates() if r["instance_id"] in clean][:n]
+    out = CACHE / "runs.jsonl"
+    for row in rows:
+        res = run_one(row)
+        with open(out, "a") as f:
+            f.write(json.dumps(res) + "\n")
+        print(f"{res['bucket']:22} {res['instance_id'][9:70]} {res['minutes']}m agent ${res['agent_usd']} judge ${res['judge_usd']}",
+              flush=True)
+    print(f"details: {out}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3 or sys.argv[1] not in ("baseline", "run"):
+        sys.exit(__doc__)
+    {"baseline": baseline, "run": run}[sys.argv[1]](int(sys.argv[2]))
