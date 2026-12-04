@@ -119,7 +119,9 @@ def build(c, t):
         for task in tasks:
             # add-test: the test does not exist yet, and some runners exit 0 on "no tests" (sympy's bin/test);
             # the reviewer sees the check output and rejects a run of zero tests
+            # a check on a test file the task edits passes before the edit by design: review + pass-after guard it
             if (task["type"] != "add-test" and not _creates_test_file(wt, task["check"])
+                    and not _check_files(task["check"]) & set(task["files"])
                     and runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd)[0] == 0):
                 replan = (task, "vacuous_check", f"task {task['id']}'s check `{task['check']}` already passes before "
                           "any change, so it proves nothing (it may select no tests). Every check must fail now and "
@@ -226,6 +228,10 @@ def _creates_test_file(wt, check) -> bool:
         if (path.endswith(".py") or "/" in path) and not arg.startswith("-") and not Path(wt, path).exists():
             return True
     return False
+
+
+def _check_files(check) -> set:
+    return {a.split("::")[0] for a in shlex.split(check) if not a.startswith("-")}
 
 
 def _log(path, entry, result, why):

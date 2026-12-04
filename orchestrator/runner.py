@@ -130,11 +130,8 @@ def run_agent(wt, prompt, *, tools, model=MODEL, budget_usd=2.0, timeout=1800, m
     text = redact(res.get("result") or "")
     if res.get("is_error") and (res.get("api_error_status") in (401, 403, 404) or GATEWAY_FAIL.search(text)):
         return {**base, "text": text, "routing_fail": True}
-    found = re.findall(r"\{.*\}", text, re.S)
-    try:
-        out = json.loads(found[-1]) if found else None
-    except json.JSONDecodeError:
-        out = None
+    from orchestrator.llm import last_json
+    out = last_json(text)
     u = res.get("usage") or {}
     if m["backend"] == "claude":
         cost = res.get("total_cost_usd")

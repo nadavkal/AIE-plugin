@@ -20,7 +20,22 @@ def ask_json(system: str, user: str, *, model=MODEL, budget_usd=0.5) -> tuple[di
     if out.get("is_error"):
         raise RuntimeError(f"claude call failed: {out.get('result')}")
     text = out["result"].strip()
-    m = re.search(r"\{.*\}", text, re.S)  # tolerate ```json fences or a stray sentence
-    if not m:
+    found = last_json(text)
+    if found is None:
         raise ValueError(f"no JSON in reply: {text[:300]}")
-    return json.loads(m.group(0)), out.get("total_cost_usd", 0.0)
+    return found, out.get("total_cost_usd", 0.0)
+
+
+def last_json(text):
+    """The JSON object that ends the reply (a ```json fence is fine), or None. Prose before it may hold
+    braces of its own (code like `{'a': 1}`), so a greedy first-{-to-last-} match is not used."""
+    tail = text.rstrip().removesuffix("```").rstrip()
+    dec = json.JSONDecoder()
+    for i in reversed([m.start() for m in re.finditer(r"\{", tail)]):
+        try:
+            obj, end = dec.raw_decode(tail, i)
+        except json.JSONDecodeError:
+            continue
+        if end == len(tail) and isinstance(obj, dict):
+            return obj
+    return None

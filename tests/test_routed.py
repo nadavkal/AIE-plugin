@@ -239,3 +239,22 @@ def test_jira_edit_cancels_a_routed_build(repo):
     assert time.time() - t0 < 15 and not th.is_alive()
     assert t.state == S.GATE_A_EVAL and result["t"].state != S.GATE_B_EVAL
     assert not runner.worktree_path(repo, "B-1").exists()
+
+
+def test_last_json_ignores_braces_in_prose():
+    from orchestrator.llm import last_json
+    text = "A string starting with `{` parses to a dict, e.g. {'a': 1}.\n\n{\"status\": \"done\"}"
+    assert last_json(text) == {"status": "done"}
+    assert last_json('Fixed it.\n```json\n{"status": "blocked", "why": "x {y}"}\n```') == {"status": "blocked", "why": "x {y}"}
+    assert last_json('{"status": "done"} then more prose') is None
+
+
+def test_check_on_a_test_file_the_task_edits_is_not_vacuous(repo):
+    edit_task = {**TASK, "files": ["calc.py", "tests/test_other.py"], "check": "tests/test_other.py"}  # passes before
+
+    def worker(model, wt):
+        write(wt, "calc.py", GOOD)
+        write(wt, "tests/test_other.py", "from calc import add\n\n\ndef test_other():\n    assert add(2, 2) == 4\n")
+        return {"out": {"status": "done"}}
+    assert run_bug(ctx(repo, fake(worker, [edit_task]))).state == S.GATE_B_EVAL
+    assert [e["result"] for e in log(repo)] == ["pass"]
