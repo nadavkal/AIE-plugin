@@ -25,6 +25,8 @@ def check(rel, root: Path):
         return f"{rel} is pipeline control state; only the orchestrator changes it"
     if rel.startswith(".sdlc/") and rel.endswith("/repro.json"):
         return f"repro.json is written only by `{REPRO} <KEY> -- <test cmd>`"
+    if rel.startswith(".sdlc/") and rel.endswith(("/intent.md", "/clarifications.md")):
+        return f"{rel} records the reporter's words; only the orchestrator writes it"
     if is_protected(rel, load(root)["protected"]):
         return f"{rel} is a protected path; this change needs human approval"
     active = root / ".sdlc" / "active.json"

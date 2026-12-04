@@ -55,3 +55,10 @@ def test_expire_sets_needs_clarification_and_drops_label():
     a["jira"].labels["K"] = {"ai-ready", "bug"}
     router.expire("K", a)
     assert a["jira"].status["K"] == "Needs Clarification" and a["jira"].labels["K"] == {"bug"}
+
+
+def test_numbers_are_global_across_channels():
+    a = mock_adapters()
+    router.ask("K", [q("product", "A?"), q("repro", "B?"), q("product", "C?")], a)
+    assert a["slack"].posts[0][2].splitlines()[1].startswith("3. C?")
+    assert a["jira"].posts[0][2].startswith("2. B?")

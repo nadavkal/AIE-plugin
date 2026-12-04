@@ -8,10 +8,10 @@ from orchestrator.state.machine import S, Ticket
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tickets (
   jira_key TEXT PRIMARY KEY, priority TEXT, state TEXT, entered_at TEXT, reminded INTEGER,
-  correlation_id TEXT, threads TEXT, rounds INTEGER, artifact_commit_sha TEXT);
-CREATE TABLE IF NOT EXISTS threads (thread_id TEXT PRIMARY KEY, jira_key TEXT);
+  correlation_id TEXT, threads TEXT, rounds INTEGER, answered TEXT, artifact_commit_sha TEXT);
+CREATE TABLE IF NOT EXISTS threads (thread_id TEXT PRIMARY KEY, jira_key TEXT, channel TEXT, round INTEGER);
 """
-COLS = "jira_key, priority, state, entered_at, reminded, correlation_id, threads, rounds"
+COLS = "jira_key, priority, state, entered_at, reminded, correlation_id, threads, rounds, answered"
 
 
 class Store:
@@ -21,20 +21,21 @@ class Store:
 
     def put(self, t: Ticket):
         self.db.execute(
-            f"INSERT OR REPLACE INTO tickets ({COLS}) VALUES (?,?,?,?,?,?,?,?)",
+            f"INSERT OR REPLACE INTO tickets ({COLS}) VALUES (?,?,?,?,?,?,?,?,?)",
             (t.key, t.priority, t.state.value, t.entered_at.isoformat(), int(t.reminded),
-             t.correlation_id, json.dumps(t.threads), t.rounds),
+             t.correlation_id, json.dumps(t.threads), t.rounds, json.dumps(t.answered)),
         )
-        self.db.executemany("INSERT OR REPLACE INTO threads VALUES (?,?)", [(th, t.key) for th in t.threads.values()])
+        self.db.executemany("INSERT OR IGNORE INTO threads VALUES (?,?,?,?)",
+                            [(th, t.key, ch, t.rounds) for ch, th in t.threads.items()])
         self.db.commit()
 
     def get(self, key: str) -> Ticket | None:
         row = self.db.execute(f"SELECT {COLS} FROM tickets WHERE jira_key=?", (key,)).fetchone()
         return self._ticket(row) if row else None
 
-    def key_for_thread(self, thread_id: str) -> str | None:
-        row = self.db.execute("SELECT jira_key FROM threads WHERE thread_id=?", (thread_id,)).fetchone()
-        return row[0] if row else None
+    def thread(self, thread_id: str) -> tuple[str, str, int] | None:
+        """(jira_key, channel, round) for any thread ever opened, including earlier rounds."""
+        return self.db.execute("SELECT jira_key, channel, round FROM threads WHERE thread_id=?", (thread_id,)).fetchone()
 
     def waiting(self) -> list[Ticket]:
         rows = self.db.execute(f"SELECT {COLS} FROM tickets WHERE state=?", (S.WAITING_FOR_HUMAN.value,))
@@ -42,4 +43,4 @@ class Store:
 
     @staticmethod
     def _ticket(r):
-        return Ticket(r[0], r[1], S(r[2]), datetime.fromisoformat(r[3]), bool(r[4]), r[5], json.loads(r[6]), r[7])
+        return Ticket(r[0], r[1], S(r[2]), datetime.fromisoformat(r[3]), bool(r[4]), r[5], json.loads(r[6]), r[7], json.loads(r[8]))

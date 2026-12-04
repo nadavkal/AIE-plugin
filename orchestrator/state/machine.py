@@ -29,6 +29,7 @@ TRANSITIONS = {
     (S.GATE_A_EVAL, "round_cap"): S.NEEDS_CLARIFICATION,  # still unclear after MAX_ROUNDS of questions
     (S.WAITING_FOR_HUMAN, "reply"): S.HYDRATING,
     (S.WAITING_FOR_HUMAN, "sla_expired"): S.NEEDS_CLARIFICATION,
+    (S.NEEDS_CLARIFICATION, "reopened"): S.INGESTED,  # ai-ready label added again
     (S.READY_FOR_PLAN, "plan_accepted"): S.BUILDING,
     (S.BUILDING, "pr_opened"): S.GATE_B_EVAL,
     (S.BUILDING, "issue_updated"): S.HYDRATING,  # mid-build Jira edit: caller cancels the runner
@@ -60,6 +61,7 @@ class Ticket:
     correlation_id: str = field(default_factory=lambda: str(uuid4()))
     threads: dict = field(default_factory=dict)  # channel -> thread id of the open question batch
     rounds: int = 0  # question batches sent so far
+    answered: list = field(default_factory=list)  # thread ids of the open batch that have a reply
 
 
 class IllegalTransition(ValueError):

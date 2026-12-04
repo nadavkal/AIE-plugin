@@ -25,26 +25,41 @@ class Ctx:
     require_repro: bool = True
 
 
-def ticket_ready(c: Ctx, key: str, priority="standard") -> Ticket:
-    """Jira ticket created or labelled ai-ready. A repeat event for a ticket already in flight is ignored."""
+P1 = {"p1", "highest", "blocker", "critical"}  # Jira priority names that get the P1 SLA
+
+
+def ticket_ready(c: Ctx, key: str) -> Ticket:
+    """Jira ticket created or labelled ai-ready. A repeat event for a ticket in flight is ignored;
+    re-adding ai-ready to a ticket in Needs Clarification starts it over (answers so far are kept)."""
     t = c.store.get(key)
-    if t and t.state != S.INGESTED:
+    if t and t.state == S.NEEDS_CLARIFICATION:
+        fire(t, "reopened")
+        t.rounds, t.threads, t.answered = 0, {}, []
+    elif t and t.state != S.INGESTED:
         return t
-    t = t or Ticket(key, priority)
+    if t is None:
+        prio = str(c.adapters["jira"].get_issue(key).get("priority", "")).lower()
+        t = Ticket(key, "p1" if prio in P1 else "standard")
     fire(t, "hydrate")
     return _evaluate(c, t)
 
 
 def reply(c: Ctx, thread: str, text: str) -> Ticket | None:
-    """A human answered in a Slack/Jira/GitHub thread. Resumes on the first answer; later ones are recorded only."""
-    key = c.store.key_for_thread(thread)
-    if key is None:
+    """A human answered in a Slack/Jira/GitHub thread. Every answer is recorded. The ticket resumes once
+    every thread of the open batch has an answer; replies to earlier rounds are recorded only."""
+    found = c.store.thread(thread)
+    if found is None:
         return None
+    key, channel, rnd = found
     t = c.store.get(key)
-    channel = next(ch for ch, th in t.threads.items() if th == thread)
     router.record_answer(key, channel, thread, text, c.adapters)
-    add_answer(c.repo, key, t.rounds, channel, text)
-    if t.state != S.WAITING_FOR_HUMAN:
+    add_answer(c.repo, key, rnd, channel, text)
+    if t.state != S.WAITING_FOR_HUMAN or thread not in t.threads.values():
+        return t
+    if thread not in t.answered:
+        t.answered.append(thread)
+    if set(t.answered) < set(t.threads.values()):
+        c.store.put(t)
         return t
     fire(t, "reply")
     return _evaluate(c, t)
@@ -60,6 +75,8 @@ def tick(c: Ctx, at: datetime | None = None) -> list[tuple[str, str]]:
                 fire(t, "sla_expired", at)
             else:
                 for ch, th in t.threads.items():
+                    if th in t.answered:
+                        continue
                     c.adapters[ch].post(t.key, "Reminder: these questions still need an answer.", thread=th)
                 if act == "escalate":
                     c.adapters["slack"].post("oncall", f"P1 {t.key} is blocked on unanswered questions.")
@@ -88,7 +105,7 @@ def _evaluate(c: Ctx, t: Ticket) -> Ticket:
     else:
         fire(t, "ambiguous")
         t.rounds += 1
-        t.threads = router.ask(t.key, qs, c.adapters)
+        t.threads, t.answered = router.ask(t.key, qs, c.adapters), []
         add_questions(c.repo, t.key, t.rounds, router.render(qs))
     hydrate(t, c.adapters, c.repo)  # refresh status and thread ids in intent.md; no model call
     c.store.put(t)

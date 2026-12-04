@@ -3,7 +3,7 @@
 Agentic SDLC pipeline from `docs/plan.md` (intent → spec → plan in `docs/`). Built in slices; this repo is a Claude Code plugin (`.claude-plugin/`, `hooks/`) plus the `orchestrator/` package the hooks import.
 
 - Test: `python3 -m pytest -q` (stdlib + pytest only, no network).
-- Benchmark (paid, ~$0.02/instance on Sonnet): `python3 -m bench.ambig_swe --n 8`. Results go to `bench/results/` (gitignored).
+- Benchmark (paid, ~$0.05/instance on Sonnet): `python3 -m bench.ambig_swe --n 8 [--check]`; control with `--useless` (every answer is "thanks, will check"). Results go to `bench/results/` (gitignored).
 - Protected paths and the 10-file cap live in `orchestrator/policy.py`; a target repo overrides them in `.sdlc/config.json`.
 - Repro-first: the edit hook trusts only `.sdlc/<KEY>/repro.json` written by `python3 <plugin root>/orchestrator/repro.py KEY -- <cmd>`.
 
@@ -18,5 +18,6 @@ Webhook ingress and signatures, real Jira/Slack/observability connectors, `spec.
 - The edit hook covers Write/Edit tools only. A Bash command can still write files, including `repro.json`.
 - Gate B takes `breaking_contract` as an input. No static API/schema diff check yet.
 - One active ticket per checkout (`.sdlc/active.json`). Slice 3 gives each ticket its own worktree.
+- The judge treats a non-answer as accepting the recommended defaults (2/12 in the `--useless` control reached READY).
 - A clear bug waits in `GATE_A_EVAL` until slice 3's runner records a failing test.
 - `repro.py KEY -- false` records "failing". It checks the exit code, not that the test targets the bug.

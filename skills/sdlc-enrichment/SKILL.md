@@ -18,7 +18,7 @@ Read `.sdlc/active.json` for the ticket key and scale, then read `.sdlc/<KEY>/in
 ## Bug
 
 1. Write a regression test that reproduces the reported symptom, using the trigger, observed and expected results in `intent.md`.
-2. Record it: `python3 <plugin root>/orchestrator/repro.py <KEY> -- <test command>`. The result must be `failing`. `error` means the test crashed or did not collect; fix the test, not the app.
+2. Record it: `python3 ${CLAUDE_PLUGIN_ROOT}/orchestrator/repro.py <KEY> -- <test command>`. The result must be `failing`. `error` means the test crashed or did not collect; fix the test, not the app.
 3. The edit guard blocks app-code edits until a `failing` record exists. Test files are always editable.
 4. If the intent does not give enough to write the test, stop. Do not guess. State what is missing; the orchestrator asks the reporter.
 

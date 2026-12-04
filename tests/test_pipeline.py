@@ -101,6 +101,51 @@ def test_tick_reminds_once_then_expires(tmp_path):
 
 def test_p1_escalates_to_oncall(tmp_path):
     c = ctx(tmp_path, scanner())
-    t = pipeline.ticket_ready(c, "P-1", priority="p1")
+    t = pipeline.ticket_ready(c, "P-1")  # P1 comes from the Jira priority
     assert pipeline.tick(c, t.entered_at + timedelta(hours=1)) == [("P-1", "escalate")]
     assert any(k == "oncall" for k, _, _ in c.adapters["slack"].posts)
+
+
+Q2 = {"text": "Steps?", "options": ["will add", "n/a"], "default": "will add", "kind": "repro"}
+
+
+def split_scanner():
+    """Unclear until both channels have answered; asks one Slack and one Jira question."""
+    def scan(text, scale):
+        if text.count("answer (") >= 2:
+            return {"clear": True, "missing": [], "questions": []}, 0.0
+        return {"clear": False, "missing": ["x"], "questions": [Q, Q2]}, 0.0
+    return scan
+
+
+def test_split_batch_waits_for_every_thread(tmp_path):
+    c = ctx(tmp_path, split_scanner())
+    t = pipeline.ticket_ready(c, "F-1")
+    assert set(t.threads) == {"slack", "jira"}
+    t = pipeline.reply(c, t.threads["slack"], "1. visible")
+    assert t.state == S.WAITING_FOR_HUMAN  # Jira question still open: no paid scan, no round burned
+    pipeline.tick(c, t.entered_at + timedelta(hours=25))
+    assert [p for p in c.adapters["slack"].posts if "Reminder" in p[2]] == []  # answered thread not nagged
+    t = pipeline.reply(c, t.threads["jira"], "2. click save")
+    assert t.state == S.READY_FOR_PLAN
+
+
+def test_reply_to_an_earlier_round_is_recorded_not_resumed(tmp_path):
+    c = ctx(tmp_path, scanner(clear_after_answer=False))
+    t = pipeline.ticket_ready(c, "F-1")
+    old = t.threads["slack"]
+    t = pipeline.reply(c, old, "first answer")  # round 2 opens
+    assert t.rounds == 2
+    t2 = pipeline.reply(c, old, "late extra detail")  # must not crash or resume
+    assert t2.state == S.WAITING_FOR_HUMAN and t2.rounds == 2
+    assert "late extra detail" in (tmp_path / ".sdlc" / "F-1" / "clarifications.md").read_text()
+
+
+def test_needs_clarification_reopens_on_ai_ready(tmp_path):
+    c = ctx(tmp_path, scanner(clear_after_answer=False))
+    t = pipeline.ticket_ready(c, "F-1")
+    t = pipeline.reply(c, t.threads["slack"], "a")
+    t = pipeline.reply(c, t.threads["slack"], "b")
+    assert t.state == S.NEEDS_CLARIFICATION
+    c.scan = scanner()  # reporter rewrote the ticket; answers already on file now satisfy the judge
+    assert pipeline.ticket_ready(c, "F-1").state == S.READY_FOR_PLAN

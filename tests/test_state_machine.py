@@ -20,7 +20,7 @@ def test_happy_path_reaches_completed():
 
 def test_every_state_but_terminal_has_an_exit():
     sources = {s for s, _ in TRANSITIONS}
-    assert set(S) - sources == {S.NEEDS_CLARIFICATION, S.COMPLETED}
+    assert set(S) - sources == {S.COMPLETED}
 
 
 def test_mid_build_jira_edit_rehydrates():
@@ -86,6 +86,6 @@ def test_store_round_trip(tmp_path):
     s2 = Store(db)  # fresh connection: survives a process restart
     got = s2.get(t.key)
     assert got == t
-    assert s2.key_for_thread("jira-2") == t.key and s2.key_for_thread("x") is None
+    assert s2.thread("jira-2") == (t.key, "jira", 1) and s2.thread("x") is None
     assert [w.key for w in s2.waiting()] == [t.key]
     assert s2.get("nope") is None
