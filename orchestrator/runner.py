@@ -155,10 +155,10 @@ def kill(pid):
 
 
 def run_tests(wt, args, test_cmd) -> tuple[int, str]:
-    """Runner-side test run through a freshly written wrapper. Returns (exit code, output tail)."""
+    """Runner-side test run through a freshly written wrapper. Returns (exit code, full output)."""
     write_wrapper(wt, test_cmd)
     try:
         r = subprocess.run([RUN_TESTS, *args], cwd=wt, capture_output=True, text=True, timeout=TEST_TIMEOUT)
     except subprocess.TimeoutExpired:
         return 124, f"test run timed out after {TEST_TIMEOUT}s"
-    return r.returncode, (r.stdout + r.stderr)[-1500:]
+    return r.returncode, r.stdout + r.stderr  # whole output: routed reads every failed test id

@@ -125,6 +125,7 @@ def build(c, t):
             return reject("task split unusable: " + "; ".join(probs))
         Path(c.repo, ".sdlc", t.key, "tasks.json").write_text(json.dumps(tasks, indent=2))
         repro_files = _repro_files(wt)
+        broken = _broken(wt, tasks, c.test_cmd, repro_args)  # tests already failing on the untouched code
         replan = None  # (task, log result, reason for the planner)
         tests_edited = set()  # existing test files whose lines a kept task changed: a human checks these
         for task in tasks:
@@ -145,7 +146,7 @@ def build(c, t):
                     if cancelled():
                         return c.store.get(t.key)
                     prompt = WORK.format(goal=task["goal"], files=", ".join(task["files"]), run=runner.RUN_TESTS,
-                                         check=task["check"], prev=prev)
+                                         check=task["check"], prev=prev) + _broken_note(broken, task)
                     r = c.agent(wt, prompt, tools=TOOLS_WORK, model=model, budget_usd=c.budget_usd,
                                 timeout=600 if model.startswith("gw:") else 1200,
                                 on_start=lambda pid: c.store.set_run(t.key, pid))
@@ -181,6 +182,7 @@ def build(c, t):
                         result, why = "scope", "changed files outside the task (or the repro test): " + ", ".join(bad)
                     else:
                         rc, tail = runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd)
+                        rc, tail = _excuse(rc, tail, broken, task)
                         if rc != 0:
                             result, why = "check_fail", "the check failed:\n" + tail[-800:]
                         else:
@@ -241,7 +243,7 @@ def build(c, t):
     if repro_rec and all(is_test(f) or f.endswith("conftest.py") for f in changed_all):
         return reject("a bug fix must change app code, not only tests")
     for task in tasks:  # later tasks must not have broken earlier ones
-        rc, tail = runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd)
+        rc, tail = _excuse(*runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd), broken, task)
         if rc != 0:
             return reject(f"task {task['id']}'s check fails after all tasks:\n{tail[-800:]}")
     if repro_rec:
@@ -256,6 +258,49 @@ def build(c, t):
                                + (f"\nExisting tests changed (check before merge): {', '.join(sorted(tests_edited))}" if tests_edited else ""))
     c.store.put(t)
     return t
+
+
+SUMMARY = re.compile(r"^.*\b\d+ (?:passed|failed|errors?)\b.* in [\d.]+s\b.*$", re.M)
+FAILED_ID = re.compile(r"^(?:FAILED|ERROR) (\S+::\S+)|^(\S+::\S+) (?:FAILED|ERROR)\b", re.M)
+
+
+def _failures(out):
+    """pytest ids that failed or errored in a run, or None when they cannot all be read (no summary line,
+    a collection error, an id with spaces): then nothing is excused."""
+    out = re.sub(r"\x1b\[[0-9;]*m", "", out)
+    n = sum(int(k) for line in SUMMARY.findall(out) for k in re.findall(r"(\d+) (?:failed|errors?)\b", line))
+    ids = {a or b for a, b in FAILED_ID.findall(out)}
+    return ids if ids and len(ids) == n else None
+
+
+def _broken(wt, tasks, test_cmd, repro_args) -> set:
+    """Tests the tasks' checks select that already fail before any change (a broken test environment, say).
+    One run of every check together. The repro test's file is never in it: that failure is the bug."""
+    args = list(dict.fromkeys(a for task in tasks if task["type"] != "debug-failure"
+                              for a in shlex.split(task["check"]) if not a.startswith("-") and Path(wt, a.split("::")[0]).exists()))
+    if not args:
+        return set()
+    rc, out = runner.run_tests(wt, args, test_cmd)
+    repro = _check_files(repro_args) if repro_args else set()
+    return {i for i in (_failures(out) or ()) if i.split("::")[0] not in repro} if rc else set()
+
+
+def _excuse(rc, out, broken, task):
+    """A failing check passes when every failure was already failing before the build. Never for a
+    debug-failure task, and never for a test the check names by id: those are what the task must fix."""
+    if rc == 0 or task["type"] == "debug-failure":
+        return rc, out
+    f = _failures(out)
+    if f and f <= broken - {a for a in shlex.split(task["check"]) if "::" in a}:
+        return 0, out + ("\nIGNORED, already failing before this build and still failing: " + ", ".join(sorted(f))
+                         + ". FAIL if the goal is to make any of them pass.")
+    return rc, out
+
+
+def _broken_note(broken, task):
+    mine = sorted(i for i in broken if i.split("::")[0] in _check_files(task["check"]))
+    return ("\nThese tests already fail before any change and are not part of this task; leave them as they are: "
+            + ", ".join(mine)) if mine else ""
 
 
 def _creates_test_file(wt, check) -> bool:

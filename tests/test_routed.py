@@ -369,3 +369,41 @@ def test_new_test_in_the_repro_file_is_allowed_but_changing_the_repro_test_is_no
         return {"out": {"status": "done"}}
     assert run_bug(ctx(repo, fake(worker))).state == S.GATE_B_EVAL
     assert [e["result"] for e in log(repo)] == ["scope", "pass"]
+
+
+def test_test_already_failing_before_the_build_does_not_block_the_task(repo):
+    # a test broken on the untouched code (SWE-bench Pro openlibrary 6fdbbee: web.ctx.env missing) sits in the
+    # check's file; every model tried to repair it and the reviewer rightly rejected that, 10 runs, build rejected
+    write(repo, "tests/test_sum.py", "def test_env():\n    assert False, 'broken environment'\n")
+    git(repo, "add", "-A"); git(repo, "commit", "-qm", "broken test")
+    task = {**TASK, "files": ["calc.py", "tests/test_sum.py"], "check": "tests/test_sum.py"}
+    prompts, reviewed = [], []
+
+    def worker(model, wt):
+        write(wt, "calc.py", GOOD)
+        write(wt, "tests/test_sum.py", (wt / "tests/test_sum.py").read_text()
+              + "\n\ndef test_sum():\n    from calc import add\n    assert add(1, 2) == 3\n")
+        return {"out": {"status": "done"}}
+    a = fake(worker, [task])
+    orig = a
+
+    def agent(wt, prompt, **kw):
+        prompts.append(prompt)
+        return orig(wt, prompt, **kw)
+    c = ctx(repo, agent, review=lambda goal, files, diff, tail: (reviewed.append(tail), (True, [], 0.0))[1])
+    assert run_bug(c).state == S.GATE_B_EVAL
+    assert [e["result"] for e in log(repo)] == ["pass"]
+    assert "tests/test_sum.py::test_env" in prompts[-1]  # the worker is told to leave it
+    assert "IGNORED, already failing before this build and still failing: tests/test_sum.py::test_env" in reviewed[0]
+
+
+def test_only_old_failures_are_excused():
+    out = ("FAILED t.py::test_old - x\nFAILED t.py::test_new - y\n2 failed, 1 passed in 0.1s\n")
+    task = {**TASK, "check": "t.py"}
+    assert routed._excuse(1, out, {"t.py::test_old"}, task)[0] == 1  # a new failure is never excused
+    one = "t.py::test_old FAILED [50%]\nFAILED t.py::test_old - x\n=== 1 failed, 1 passed in 0.1s ===\n"
+    assert routed._excuse(1, one, {"t.py::test_old"}, task)[0] == 0
+    assert routed._excuse(1, one, {"t.py::test_old"}, {**task, "check": "t.py::test_old"})[0] == 1  # named: the target
+    assert routed._excuse(1, one, {"t.py::test_old"}, {**task, "type": "debug-failure"})[0] == 1
+    assert routed._excuse(1, "FAILED t.py::test_old - x\n2 failed in 0.1s\n", {"t.py::test_old"}, task)[0] == 1  # unread id
+    assert routed._excuse(1, "\x1b[31mFAILED t.py::test_old\x1b[0m - x\n1 failed in 0.1s\n", {"t.py::test_old"}, task)[0] == 0
