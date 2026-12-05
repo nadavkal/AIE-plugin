@@ -173,7 +173,11 @@ def build(c, t):
                         runner.discard(wt)
                         prev = f"\nA previous attempt on another model did not finish ({result})."
                         break
-                    elif (r["out"] or {}).get("status") != "done":
+                    elif (r["out"] or {}).get("status") != "done" and not (
+                            # agents often stop over the old failures they were told to leave: if those are the
+                            # check's only failures, the change goes on to review as if done
+                            broken and files and not bad
+                            and _excuse(*runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd), broken, task)[0] == 0):
                         result, why = "blocked", (r["out"] or {}).get("why") or r["text"][-300:]
                     elif not files:
                         result, why = "no_change", "no file changed"
@@ -301,7 +305,8 @@ def _excuse(rc, out, broken, task):
 def _broken_note(broken, task):
     mine = sorted(i for i in broken if i.split("::")[0] in _check_files(task["check"]))
     return ("\nThese tests already fail before any change and are not part of this task; leave them as they are: "
-            + ", ".join(mine)) if mine else ""
+            + ", ".join(mine) + ". The check will still show them failing; that is expected and the runner ignores "
+            "them. Do not edit them and do not report blocked over them: if only they fail, reply done.") if mine else ""
 
 
 def _creates_test_file(wt, check) -> bool:

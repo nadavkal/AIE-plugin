@@ -1,3 +1,4 @@
+import pytest
 import json
 import sys
 from pathlib import Path
@@ -371,7 +372,8 @@ def test_new_test_in_the_repro_file_is_allowed_but_changing_the_repro_test_is_no
     assert [e["result"] for e in log(repo)] == ["scope", "pass"]
 
 
-def test_test_already_failing_before_the_build_does_not_block_the_task(repo):
+@pytest.mark.parametrize("status", ["done", "blocked"])  # agents often stop over the old failure anyway
+def test_test_already_failing_before_the_build_does_not_block_the_task(repo, status):
     # a test broken on the untouched code (SWE-bench Pro openlibrary 6fdbbee: web.ctx.env missing) sits in the
     # check's file; every model tried to repair it and the reviewer rightly rejected that, 10 runs, build rejected
     write(repo, "tests/test_sum.py", "def test_env():\n    assert False, 'broken environment'\n")
@@ -387,7 +389,7 @@ def test_test_already_failing_before_the_build_does_not_block_the_task(repo):
         write(wt, "calc.py", GOOD)
         write(wt, "tests/test_other.py", (wt / "tests/test_other.py").read_text()
               + "\n\ndef test_new():\n    from calc import add\n    assert add(1, 2) == 3\n")
-        return {"out": {"status": "done"}}
+        return {"out": {"status": status}}
     a = fake(worker, [task])
     orig = a
 
