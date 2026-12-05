@@ -87,13 +87,16 @@ def test_unreachable_model_is_skipped_without_retry(repo):
 
 
 def test_out_of_scope_edit_is_discarded(repo):
+    calls = []
+
     def worker(model, wt):
+        calls.append(model)
         write(wt, "calc.py", GOOD)
-        if model.startswith("gw:"):
+        if len(calls) == 1:  # once only: the same extra file twice would re-split instead
             write(wt, "other.py", "x = 1\n")
         return {"out": {"status": "done"}}
     run_bug(ctx(repo, fake(worker)))
-    assert log(repo)[0]["result"] == "scope" and log(repo)[-1] == {**log(repo)[-1], "model": "haiku", "result": "pass"}
+    assert [e["result"] for e in log(repo)] == ["scope", "pass"]
     assert "other.py" not in git(repo, "ls-tree", "-r", "--name-only", runner.branch("B-1")).split()
 
 
@@ -300,3 +303,40 @@ def test_validate_strips_runner_prefix_from_check():
     tasks = [{**TASK, "check": "./.sdlc/run-tests tests/test_x.py::test_a"}]
     assert routed.validate(tasks, "/nonexistent") == []
     assert tasks[0]["check"] == "tests/test_x.py::test_a"
+
+
+def test_same_extra_files_twice_resplits_instead_of_climbing(repo):
+    calls = []
+
+    def worker(model, wt):
+        calls.append(model)
+        write(wt, "calc.py", GOOD)
+        if len(calls) <= 2:
+            write(wt, "notes.py", "x = 1\n")
+        return {"out": {"status": "done"}}
+    a = fake(worker)
+    assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
+    assert a.seen == ["gw:glm5.3"] * 3
+    assert [e["result"] for e in log(repo)] == ["scope", "scope", "scope_repeat", "pass"]
+
+
+def test_reviewer_sees_what_earlier_tasks_changed(repo):
+    t2 = {**TASK, "id": "t2", "goal": "document add", "files": ["calc.py", "tests/test_t2.py"], "check": "tests/test_t2.py"}
+    calls, diffs = [], []
+
+    def worker(model, wt):
+        calls.append(model)
+        if len(calls) == 1:
+            write(wt, "calc.py", GOOD)
+        else:  # t1 already did calc.py's part: only the test is new
+            write(wt, "tests/test_t2.py", "from calc import add\n\n\ndef test_t2():\n    assert add(1, 1) == 2\n")
+        return {"out": {"status": "done"}}
+
+    def review(goal, files, diff, tail):
+        diffs.append(diff)
+        return True, [], 0.0
+    c = ctx(repo, fake(worker, [TASK, t2]))
+    c.review = review
+    assert run_bug(c).state == S.GATE_B_EVAL
+    assert "EARLIER TASKS" not in diffs[0]
+    assert diffs[1].startswith("EARLIER TASKS OF THIS BUILD ALREADY CHANGED") and "+    return a + b" in diffs[1]

@@ -47,6 +47,8 @@ PASS only if the diff does exactly the goal, is correct in general (not just for
 special-cases nothing to make a test pass, changes nothing unrelated, and leaves no debug code.
 An existing test's expected behaviour may change only when the goal explicitly asks for that new behaviour;
 a test edited to fit the code is a FAIL.
+Earlier tasks of the same build may already have done part of the goal; their changes are shown before the diff.
+Judge the goal against both together.
 Reply with JSON only: {"verdict": "PASS" or "FAIL", "reasons": ["..."]}"""
 
 
@@ -138,7 +140,7 @@ def build(c, t):
                 break
             model, tags, prev, done = models.start(task["type"], task.get("tags", [])), task.get("tags", []), "", False
             while model and not done and not replan:
-                blocked = 0
+                blocked, scopes = 0, []  # scopes: extra files each attempt touched, when it went out of scope
                 for attempt in (1, 2):
                     if cancelled():
                         return c.store.get(t.key)
@@ -166,6 +168,7 @@ def build(c, t):
                     elif not files:
                         result, why = "no_change", "no file changed"
                     elif bad:
+                        scopes.append(sorted(set(bad) - set(repro_files)))
                         result, why = "scope", "changed files outside the task (or the repro test): " + ", ".join(bad)
                     else:
                         rc, tail = runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd)
@@ -179,6 +182,10 @@ def build(c, t):
                             if edited:
                                 diff = (f"NOTE: this change edits or removes lines of existing tests in: {', '.join(edited)}. "
                                         "Check each such edit against the goal.\n\n" + diff)
+                            earlier = runner.git(wt, "diff", start, "HEAD", "--", *task["files"])
+                            if earlier:
+                                diff = (f"EARLIER TASKS OF THIS BUILD ALREADY CHANGED THESE FILES:\n{earlier[:8000]}\n\n"
+                                        f"THIS TASK'S DIFF:\n{diff}")
                             ok, reasons, rc_cost = c.review(task["goal"], task["files"], diff, tail)
                             c.costs.append(rc_cost or 0.0)
                             if cancelled():  # a Jira edit during review: the worktree may be gone
@@ -200,6 +207,10 @@ def build(c, t):
                     # a strong model refused twice: the task is wrong, not the model; climbing further only costs
                     replan = (task, "task_unworkable", f"task {task['id']} ({task['goal'][:120]}) could not be done on "
                               f"its own; the {model} agent said: {why[:400]}")
+                elif not done and len(scopes) == 2 and scopes[0] and scopes[0] == scopes[1]:
+                    # both attempts needed the same extra files: the split is wrong, a stronger model would be too
+                    replan = (task, "scope_repeat", f"task {task['id']} ({task['goal'][:120]}) needs to change "
+                              f"{', '.join(scopes[0])} too; every attempt did. Give the task every file it must change.")
                 elif not done:
                     model = models.next_rung(model, tags)
             if replan:
