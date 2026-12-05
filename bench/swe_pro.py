@@ -260,6 +260,9 @@ def run_one(row, cap_s=3600) -> dict:
             patch = subprocess.run(["git", "diff", "--binary", rootc, runner.branch(key)], cwd=repo,
                                    capture_output=True, text=True).stdout
             res["grade"] = grade(row, patch)
+            (CACHE / "patches").mkdir(exist_ok=True)  # kept so a hidden-test miss can be diagnosed
+            res["patch"] = str(CACHE / "patches" / f"{iid}-{int(t0)}.diff")
+            Path(res["patch"]).write_text(patch)
         runner.remove_worktree(repo, key)
     res["bucket"] = (("resolved" if res["grade"]["resolved"] else "built, not resolved") if "grade" in res else
                      {"WAITING_FOR_HUMAN": "gate-stopped", "NEEDS_CLARIFICATION": "gate-stopped",
