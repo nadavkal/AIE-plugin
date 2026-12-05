@@ -275,8 +275,9 @@ def _failures(out):
 
 def _broken(wt, tasks, test_cmd, repro_args) -> set:
     """Tests the tasks' checks select that already fail before any change (a broken test environment, say).
-    One run of every check together. The repro test's file is never in it: that failure is the bug."""
-    args = list(dict.fromkeys(a for task in tasks if task["type"] != "debug-failure"
+    One run of every check's whole files together: a check names tests that do not exist yet, and one unknown
+    id makes pytest stop with nothing run. The repro test's file is never in it: that failure is the bug."""
+    args = list(dict.fromkeys(a.split("::")[0] for task in tasks if task["type"] != "debug-failure"
                               for a in shlex.split(task["check"]) if not a.startswith("-") and Path(wt, a.split("::")[0]).exists()))
     if not args:
         return set()

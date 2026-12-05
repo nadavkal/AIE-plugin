@@ -375,14 +375,18 @@ def test_test_already_failing_before_the_build_does_not_block_the_task(repo):
     # a test broken on the untouched code (SWE-bench Pro openlibrary 6fdbbee: web.ctx.env missing) sits in the
     # check's file; every model tried to repair it and the reviewer rightly rejected that, 10 runs, build rejected
     write(repo, "tests/test_sum.py", "def test_env():\n    assert False, 'broken environment'\n")
+    write(repo, "tests/test_other.py", "def test_ok():\n    pass\n")
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "broken test")
-    task = {**TASK, "files": ["calc.py", "tests/test_sum.py"], "check": "tests/test_sum.py"}
+    # the check also names a test that does not exist yet, in another file: run as given, pytest stops with
+    # nothing run ("not found"), so the before-run must run whole files
+    task = {**TASK, "files": ["calc.py", "tests/test_sum.py", "tests/test_other.py"],
+            "check": "tests/test_sum.py tests/test_other.py::test_new"}
     prompts, reviewed = [], []
 
     def worker(model, wt):
         write(wt, "calc.py", GOOD)
-        write(wt, "tests/test_sum.py", (wt / "tests/test_sum.py").read_text()
-              + "\n\ndef test_sum():\n    from calc import add\n    assert add(1, 2) == 3\n")
+        write(wt, "tests/test_other.py", (wt / "tests/test_other.py").read_text()
+              + "\n\ndef test_new():\n    from calc import add\n    assert add(1, 2) == 3\n")
         return {"out": {"status": "done"}}
     a = fake(worker, [task])
     orig = a
