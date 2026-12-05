@@ -155,10 +155,19 @@ RUN_SH = """#!/bin/sh
 # /app (so everything the image built stays in place), drops /app/.git, runs the official run_script.sh.
 git add -A -- . >/dev/null 2>&1
 git diff --cached --binary {root} > .sdlc/agent.diff
-exec docker run --rm --platform linux/amd64 --network none -v "$PWD/.sdlc:/workspace:ro" {image} \\
+o=.sdlc/test-out
+docker run --rm --platform linux/amd64 --network none -v "$PWD/.sdlc:/workspace:ro" {image} \\
   -c '. /workspace/env.sh; cd /app && git reset -q --hard {base} && git clean -qfd && git apply /workspace/agent.diff \\
-      && rm -rf .git && bash /workspace/run_script.sh "$@"' _ "$@"
-"""
+      && rm -rf .git && bash /workspace/run_script.sh "$@"' _ "$@" > $o 2>&1
+rc=$?
+cat $o
+""" + "{verdict}\n"
+# Pass/fail from pytest's last summary line, as the official grader reads results, not the exit code: some
+# images exit 1 after all tests pass (qutebrowser's Xvfb prints "XIO: fatal IO error" on teardown).
+# No summary line (no tests ran, a crash, git apply failed): keep the exit code. Reads $o and $rc.
+VERDICT = r"""s=$(grep -E "^=+ .*[0-9]+ (passed|failed|errors?)" $o | tail -1)
+if echo "$s" | grep -qE "[0-9]+ (failed|errors?)"; then exit 1; elif echo "$s" | grep -qE "[0-9]+ passed"; then exit 0; fi
+exit $rc"""
 
 
 def extract(row, root: Path) -> Path:
@@ -211,7 +220,7 @@ def run_one(row, cap_s=3600) -> dict:
         rootc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
         tools = tmp / "tools"
         tools.mkdir()
-        (tools / "run.sh").write_text(RUN_SH.format(root=rootc, image=image(row), base=row["base_commit"]))
+        (tools / "run.sh").write_text(RUN_SH.format(root=rootc, image=image(row), base=row["base_commit"], verdict=VERDICT))
         iid = row["instance_id"]
         envs = [line.strip().replace("ENV", "export", 1) for kind in ("base_dockerfile", "instance_dockerfile")
                 for line in fetch(f"dockerfiles/{kind}/{iid}/Dockerfile").splitlines() if line.strip().startswith("ENV")]

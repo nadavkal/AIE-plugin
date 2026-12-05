@@ -232,8 +232,9 @@ def build(c, t):
     if repro_rec and all(is_test(f) or f.endswith("conftest.py") for f in changed_all):
         return reject("a bug fix must change app code, not only tests")
     for task in tasks:  # later tasks must not have broken earlier ones
-        if runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd)[0] != 0:
-            return reject(f"task {task['id']}'s check fails after all tasks")
+        rc, tail = runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd)
+        if rc != 0:
+            return reject(f"task {task['id']}'s check fails after all tasks:\n{tail[-800:]}")
     if repro_rec:
         runner.write_wrapper(wt, c.test_cmd)
         v = record(t.key, repro_rec["cmd"], root=wt, name="verify.json")
