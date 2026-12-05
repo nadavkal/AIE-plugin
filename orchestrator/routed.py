@@ -159,7 +159,10 @@ def build(c, t):
                         runner.discard(wt)
                         break  # model unusable: next rung, no retry
                     files = runner.changed(wt)
-                    bad = [f for f in files if f not in task["files"]] + [f for f in files if f in repro_files]
+                    # the repro test file may gain tests (it is often the file a new test belongs in), but the
+                    # repro test itself must not change: no removed or changed lines there
+                    extra = [f for f in files if f not in task["files"] and f not in repro_files]
+                    bad = extra + _edited_tests(wt, [f for f in files if f in repro_files])
                     result, why = None, ""
                     if r["out"] is None and r["text"].startswith(("no reply:", "timed out after")):
                         # looped to the turn cap or hung: not a refusal, and a retry on the same model rarely
@@ -174,7 +177,7 @@ def build(c, t):
                     elif not files:
                         result, why = "no_change", "no file changed"
                     elif bad:
-                        scopes.append(sorted(set(bad) - set(repro_files)))
+                        scopes.append(sorted(extra))
                         result, why = "scope", "changed files outside the task (or the repro test): " + ", ".join(bad)
                     else:
                         rc, tail = runner.run_tests(wt, shlex.split(task["check"]), c.test_cmd)

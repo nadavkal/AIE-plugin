@@ -353,3 +353,19 @@ def test_reviewer_sees_what_earlier_tasks_changed(repo):
     assert run_bug(c).state == S.GATE_B_EVAL
     assert "EARLIER TASKS" not in diffs[0]
     assert diffs[1].startswith("EARLIER TASKS OF THIS BUILD ALREADY CHANGED") and "+    return a + b" in diffs[1]
+
+
+def test_new_test_in_the_repro_file_is_allowed_but_changing_the_repro_test_is_not(repo):
+    calls = []
+
+    def worker(model, wt):
+        calls.append(model)
+        write(wt, "calc.py", GOOD)
+        body = (wt / "tests" / "test_add.py").read_text()
+        if len(calls) == 1:  # rewrites the repro test
+            write(wt, "tests/test_add.py", body.replace("assert", "assert True or"))
+        else:  # only adds a test next to it
+            write(wt, "tests/test_add.py", body + "\n\ndef test_more():\n    assert True\n")
+        return {"out": {"status": "done"}}
+    assert run_bug(ctx(repo, fake(worker))).state == S.GATE_B_EVAL
+    assert [e["result"] for e in log(repo)] == ["scope", "pass"]
