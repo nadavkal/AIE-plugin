@@ -35,3 +35,5 @@ def test_verdict_reads_the_pytest_summary_not_the_exit_code(tmp_path):
     assert verdict("==== 4 passed, 1 xfailed in 1s ====\n", 1) == 0
     assert verdict("==== 88 deselected in 0.1s ====\n", 5) == 5
     assert verdict("error: patch failed\n", 1) == 1
+    assert verdict("\x1b[31m==== \x1b[1m1 failed\x1b[0m, 2 passed in 1s ====\x1b[0m\n", 0) == 1
+    assert verdict("==== 1 failed in 1s ====\n==== 3 passed in 1s ====\n", 0) == 1

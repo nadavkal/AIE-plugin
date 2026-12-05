@@ -165,7 +165,9 @@ cat $o
 # Pass/fail from pytest's last summary line, as the official grader reads results, not the exit code: some
 # images exit 1 after all tests pass (qutebrowser's Xvfb prints "XIO: fatal IO error" on teardown).
 # No summary line (no tests ran, a crash, git apply failed): keep the exit code. Reads $o and $rc.
-VERDICT = r"""s=$(grep -E "^=+ .*[0-9]+ (passed|failed|errors?)" $o | tail -1)
+# Every summary line counts (some scripts loop one pytest run per file); colour codes (ansible-test --color) are stripped.
+# ansible's scripts end each run with `|| true`, so without this every ansible check "passes".
+VERDICT = r"""s=$(perl -pe 's/\e\[[0-9;]*m//g' $o | grep -E "^=+ .*[0-9]+ (passed|failed|errors?)")
 if echo "$s" | grep -qE "[0-9]+ (failed|errors?)"; then exit 1; elif echo "$s" | grep -qE "[0-9]+ passed"; then exit 0; fi
 exit $rc"""
 
