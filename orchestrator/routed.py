@@ -7,6 +7,7 @@ next rung up. A gateway error skips that model. Accepted tasks are committed one
 attempt never undoes earlier work. Every attempt is logged to .sdlc/<KEY>/routing.jsonl.
 """
 import json
+import re
 import shlex
 from datetime import datetime, timezone
 from pathlib import Path
@@ -81,6 +82,8 @@ def validate(tasks, repo) -> list[str]:
             elif is_protected(f, protected):
                 probs.append(f"{tid}: protected path {f} needs a human")
         chk = t.get("check")
+        if isinstance(chk, str):  # the planner sometimes writes the runner too; the runner adds it itself
+            chk = t["check"] = re.sub(r"^\s*(\./)?\.sdlc/run-tests\s+", "", chk)
         if not isinstance(chk, str) or not chk.strip() or not SAFE_ARGS.fullmatch(chk):
             probs.append(f"{tid}: check must be plain test arguments")
     return probs

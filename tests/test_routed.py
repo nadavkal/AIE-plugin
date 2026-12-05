@@ -294,3 +294,9 @@ def test_no_reply_is_not_a_refusal(repo):
         return {"out": {"status": "done"}}
     assert run_bug(ctx(repo, fake(worker, [TASK]))).state == S.GATE_B_EVAL
     assert [e["result"] for e in log(repo)][:2] == ["no_reply", "no_reply"]
+
+
+def test_validate_strips_runner_prefix_from_check():
+    tasks = [{**TASK, "check": "./.sdlc/run-tests tests/test_x.py::test_a"}]
+    assert routed.validate(tasks, "/nonexistent") == []
+    assert tasks[0]["check"] == "tests/test_x.py::test_a"
