@@ -15,6 +15,8 @@ TASK = {"id": "t1", "goal": "make add return the sum", "type": "edit-code", "tag
         "check": "tests/test_add.py"}
 
 
+DS = "gw:openrouter/deepseek/deepseek-v4.1-flash-1017"  # first rung of routing.json
+
 def fake(worker, tasks=None):
     """Fake agent for every phase. worker(model, wt) does the task and returns its reply dict."""
     seen = []
@@ -61,8 +63,8 @@ def test_cheapest_model_does_it(repo):
         return {"out": {"status": "done"}}
     a = fake(worker)
     t = run_bug(ctx(repo, a))
-    assert t.state == S.GATE_B_EVAL and a.seen == ["gw:glm5.3"]
-    assert [(e["model"], e["result"]) for e in log(repo)] == [("gw:glm5.3", "pass")]
+    assert t.state == S.GATE_B_EVAL and a.seen == [DS]
+    assert [(e["model"], e["result"]) for e in log(repo)] == [(DS, "pass")]
     assert git(repo, "log", "-1", "--format=%s", runner.branch("B-1")).startswith("task t1:")
 
 
@@ -72,19 +74,19 @@ def test_escalates_after_two_failures_per_rung(repo):
         return {"out": {"status": "done"}}
     a = fake(worker)
     assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
-    assert a.seen == ["gw:glm5.3", "gw:glm5.3", "haiku"]
-    assert [e["result"] for e in log(repo)] == ["check_fail"] * 2 + ["pass"]
+    assert a.seen == [DS, DS, "gw:glm5.3", "gw:glm5.3", "haiku"]
+    assert [e["result"] for e in log(repo)] == ["check_fail"] * 4 + ["pass"]
 
 
 def test_unreachable_model_is_skipped_without_retry(repo):
     def worker(model, wt):
-        if model == "gw:glm5.3":
+        if model == DS:
             return {"out": None, "routing_fail": True, "text": "API Error: 404 model_not_found"}
         write(wt, "calc.py", GOOD)
         return {"out": {"status": "done"}}
     a = fake(worker)
     assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
-    assert a.seen == ["gw:glm5.3", "haiku"]
+    assert a.seen == [DS, "gw:glm5.3"]
 
 
 def test_out_of_scope_edit_is_discarded(repo):
@@ -147,7 +149,7 @@ def test_every_rung_failing_rejects_the_build(repo):
     c = ctx(repo, a)
     t = run_bug(c)
     assert t.state == S.BUILDING and "failed on every model" in c.adapters["jira"].posts[-1][2]
-    assert a.seen == ["gw:glm5.3"] * 2 + ["haiku"] * 2 + ["sonnet"] * 2 + ["opus"] * 2
+    assert a.seen == [DS] * 2 + ["gw:glm5.3"] * 2 + ["haiku"] * 2 + ["sonnet"] * 2 + ["opus"] * 2
     assert runner.changed(runner.worktree_path(repo, "B-1")) == []
 
 
@@ -299,18 +301,18 @@ def test_no_reply_is_not_a_refusal(repo):
     a = fake(worker, [TASK])
     assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
     assert [e["result"] for e in log(repo)] == ["no_reply", "no_reply", "pass"]
-    assert a.seen == ["gw:glm5.3", "haiku", "sonnet"]  # no same-model retry after a run that did not finish
+    assert a.seen == [DS, "gw:glm5.3", "haiku"]  # no same-model retry after a run that did not finish
 
 
 def test_timeout_moves_to_the_next_model(repo):
     def worker(model, wt):
-        if model == "gw:glm5.3":
+        if model == DS:
             return {"out": None, "text": "timed out after 600s"}
         write(wt, "calc.py", GOOD)
         return {"out": {"status": "done"}}
     a = fake(worker, [TASK])
     assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
-    assert a.seen == ["gw:glm5.3", "haiku"] and log(repo)[0]["result"] == "timeout"
+    assert a.seen == [DS, "gw:glm5.3"] and log(repo)[0]["result"] == "timeout"
 
 
 def test_validate_strips_runner_prefix_from_check():
@@ -330,7 +332,7 @@ def test_same_extra_files_twice_resplits_instead_of_climbing(repo):
         return {"out": {"status": "done"}}
     a = fake(worker)
     assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
-    assert a.seen == ["gw:glm5.3"] * 3
+    assert a.seen == [DS] * 3
     assert [e["result"] for e in log(repo)] == ["scope", "scope", "scope_repeat", "pass"]
 
 
