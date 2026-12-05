@@ -1,4 +1,23 @@
+# Python
 __pycache__/
+*.py[cod]
 .pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# pipeline state and benchmark output
+.sdlc/
 bench/results/
+*.db
+
+# secrets
+.env
+.env.*
+*.pem
+*.key
+
+# OS / editors
 .DS_Store
+.vscode/
+.idea/
