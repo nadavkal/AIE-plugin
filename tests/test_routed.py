@@ -276,7 +276,7 @@ def test_existing_test_edit_is_flagged_to_reviewer_and_jira(repo):
         return {"out": {"status": "done"}}
 
     def review(goal, files, diff, tail):
-        seen.append(diff.startswith("NOTE: this change edits or removes lines of existing tests in: tests/test_other.py"))
+        seen.append("\n\nNOTE: this change edits or removes lines of existing tests in: tests/test_other.py" in diff)
         return True, [], 0.0
     c = ctx(repo, fake(worker, [edit_task]))
     c.review = review
@@ -355,7 +355,11 @@ def test_reviewer_sees_what_earlier_tasks_changed(repo):
     c.review = review
     assert run_bug(c).state == S.GATE_B_EVAL
     assert "EARLIER TASKS" not in diffs[0]
-    assert diffs[1].startswith("EARLIER TASKS OF THIS BUILD ALREADY CHANGED") and "+    return a + b" in diffs[1]
+    assert "EARLIER TASKS OF THIS BUILD ALREADY CHANGED" in diffs[1] and "+    return a + b" in diffs[1]
+    # the reviewer sees the ticket, to check exact values (qutebrowser 305e7c9: a new test expected '' where
+    # the ticket said None, and passed review)
+    intent = (repo / ".sdlc" / "B-1" / "intent.md").read_text()
+    assert all(d.startswith("TICKET:\n" + intent[:200]) for d in diffs)
 
 
 def test_new_test_in_the_repro_file_is_allowed_but_changing_the_repro_test_is_not(repo):

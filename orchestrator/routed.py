@@ -49,6 +49,11 @@ An existing test's expected behaviour may change only when the goal explicitly a
 a test edited to fit the code is a FAIL.
 Earlier tasks of the same build may already have done part of the goal; their changes are shown before the diff.
 Judge the goal against both together.
+The ticket comes first, for reference only: judge the goal, not the whole ticket. But any exact value the ticket
+states (a string, format, field, return value) that this diff's code or tests use must match it. The ticket's
+values are what callers and acceptance tests will observe: a test that expects a different value than the ticket
+states is a FAIL even when it passes and even when a library explains the difference (e.g. the ticket says None,
+the test expects ''); the code must change so the observed value is the ticket's.
 Reply with JSON only: {"verdict": "PASS" or "FAIL", "reasons": ["..."]}"""
 
 
@@ -98,6 +103,8 @@ def build(c, t):
     log = Path(c.repo, ".sdlc", t.key, "routing.jsonl")
     repro_rec = json.loads(Path(c.repo, ".sdlc", t.key, "repro.json").read_text()) if t.scale == "bug" else None
     repro_args = shlex.join(repro_rec["cmd"][1:]) if repro_rec else ""
+    intent = Path(c.repo, ".sdlc", t.key, "intent.md")
+    ticket = f"TICKET:\n{intent.read_text()[:6000]}\n\n" if intent.exists() else ""
     note = (f"The committed repro test must pass once all tasks are done ({runner.RUN_TESTS} {repro_args}); "
             "never change it.\n") if repro_rec else ""
 
@@ -201,7 +208,7 @@ def build(c, t):
                             if earlier:
                                 diff = (f"EARLIER TASKS OF THIS BUILD ALREADY CHANGED THESE FILES:\n{earlier[:8000]}\n\n"
                                         f"THIS TASK'S DIFF:\n{diff}")
-                            ok, reasons, rc_cost = c.review(task["goal"], task["files"], diff, tail)
+                            ok, reasons, rc_cost = c.review(task["goal"], task["files"], ticket + diff, tail)
                             c.costs.append(rc_cost or 0.0)
                             if cancelled():  # a Jira edit during review: the worktree may be gone
                                 return c.store.get(t.key)
