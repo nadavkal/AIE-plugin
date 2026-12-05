@@ -1,8 +1,8 @@
 {
   "_doc": "Ladder for build tasks, cheapest first. A task starts at its type's start rung and escalates on failure. Gateway rungs run through 9Router. Seeded from nadav-kit routing.json (deepseek paused 2026-09-24). Edit to add models; `python -m orchestrator.models` lists what is available.",
   "gateway": "http://127.0.0.1:20128",
-  "ladder": ["gw:glm5.3", "gw:qwen3.8", "haiku", "sonnet", "opus"],
-  "disabled": ["gw:deepseek4.1"],
+  "ladder": ["gw:glm5.3", "haiku", "sonnet", "opus"],
+  "disabled": ["gw:deepseek4.1", "gw:qwen3.8"],
   "claude_only_tags": ["security", "production", "money"],
   "reviewer": "opus",
   "task_types": {
