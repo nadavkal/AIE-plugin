@@ -295,8 +295,21 @@ def test_no_reply_is_not_a_refusal(repo):
             return {"out": None, "text": "no reply: error_max_turns after 40 turns"}
         write(wt, "calc.py", GOOD)
         return {"out": {"status": "done"}}
-    assert run_bug(ctx(repo, fake(worker, [TASK]))).state == S.GATE_B_EVAL
-    assert [e["result"] for e in log(repo)][:2] == ["no_reply", "no_reply"]
+    a = fake(worker, [TASK])
+    assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
+    assert [e["result"] for e in log(repo)] == ["no_reply", "no_reply", "pass"]
+    assert a.seen == ["gw:glm5.3", "gw:qwen3.8", "haiku"]  # no same-model retry after a run that did not finish
+
+
+def test_timeout_moves_to_the_next_model(repo):
+    def worker(model, wt):
+        if model == "gw:glm5.3":
+            return {"out": None, "text": "timed out after 600s"}
+        write(wt, "calc.py", GOOD)
+        return {"out": {"status": "done"}}
+    a = fake(worker, [TASK])
+    assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
+    assert a.seen == ["gw:glm5.3", "gw:qwen3.8"] and log(repo)[0]["result"] == "timeout"
 
 
 def test_validate_strips_runner_prefix_from_check():

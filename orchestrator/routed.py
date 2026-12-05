@@ -161,8 +161,14 @@ def build(c, t):
                     files = runner.changed(wt)
                     bad = [f for f in files if f not in task["files"]] + [f for f in files if f in repro_files]
                     result, why = None, ""
-                    if r["out"] is None and r["text"].startswith("no reply:"):
-                        result, why = "no_reply", r["text"]  # ran out of turns or errored: not a refusal
+                    if r["out"] is None and r["text"].startswith(("no reply:", "timed out after")):
+                        # looped to the turn cap or hung: not a refusal, and a retry on the same model rarely
+                        # helps (3 of 24 on SWE-bench Pro), so go straight to the next rung
+                        result = "no_reply" if r["text"].startswith("no reply:") else "timeout"
+                        _log(log, entry, result, r["text"][:500])
+                        runner.discard(wt)
+                        prev = f"\nA previous attempt on another model did not finish ({result})."
+                        break
                     elif (r["out"] or {}).get("status") != "done":
                         result, why = "blocked", (r["out"] or {}).get("why") or r["text"][-300:]
                     elif not files:
