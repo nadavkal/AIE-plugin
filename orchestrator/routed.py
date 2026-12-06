@@ -39,14 +39,19 @@ WORK = """Goal: {goal}
 Files you may change: {files}
 Check that must pass when you are done: {run} {check}
 Rules: change only the files above; the only shell command you may run is {run} <test args>; do not touch .sdlc/;
-make the smallest correct change, correct in general and not only for the check.{prev}
+make the smallest correct change, correct in general and not only for the check. Keep every existing test's
+expected values, messages and mocks: if one fails, fix the code, unless the ticket (.sdlc/*/intent.md) states
+the new behaviour that test should expect.{prev}
 End your reply with JSON only: {{"status": "done"}} or {{"status": "blocked", "why": "<reason>"}}"""
 
 REVIEW = """You review one atomic code change in an automated pipeline. Be strict.
 PASS only if the diff does exactly the goal, is correct in general (not just for the check's inputs),
 special-cases nothing to make a test pass, changes nothing unrelated, and leaves no debug code.
-An existing test's expected behaviour may change only when the goal explicitly asks for that new behaviour;
-a test edited to fit the code is a FAIL.
+An existing test's expected behaviour (an expected value, message, return shape, call order or mock) may change
+only when the TICKET states the new behaviour that test now expects: quote that ticket line in reasons. The goal
+is a planner's summary and does not count. With no such line the edit is a FAIL: keep the old behaviour and its
+test, and add new tests for the new behaviour. Updating a test only to call a new signature the ticket names is
+fine if its expected values stay.
 Earlier tasks of the same build may already have done part of the goal; their changes are shown before the diff.
 Judge the goal against both together.
 The ticket comes first, for reference only: judge the goal, not the whole ticket. But any exact value the ticket
@@ -203,7 +208,7 @@ def build(c, t):
                             edited = _edited_tests(wt, files)
                             if edited:
                                 diff = (f"NOTE: this change edits or removes lines of existing tests in: {', '.join(edited)}. "
-                                        "Check each such edit against the goal.\n\n" + diff)
+                                        "Each such edit needs a ticket line that states the new behaviour.\n\n" + diff)
                             earlier = runner.git(wt, "diff", start, "HEAD", "--", *task["files"])
                             if earlier:
                                 diff = (f"EARLIER TASKS OF THIS BUILD ALREADY CHANGED THESE FILES:\n{earlier[:8000]}\n\n"
