@@ -73,7 +73,7 @@ def grade(row, patch: str) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         ws = workspace(row, patch, Path(tmp))
         r = subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none",
-                            "-v", f"{ws}:/workspace", image(row), "-c", "bash /workspace/entryscript.sh"],
+                            "-v", f"{ws}:/workspace", "--entrypoint", "/bin/bash", image(row), "-c", "bash /workspace/entryscript.sh"],
                            capture_output=True, text=True, timeout=TEST_TIMEOUT)
         out = ws / "output.json"
         if not out.exists():
@@ -157,7 +157,7 @@ RUN_SH = """#!/bin/sh
 git add -A -- . >/dev/null 2>&1
 git diff --cached --binary {root} > .sdlc/agent.diff
 o=.sdlc/test-out
-docker run --rm --platform linux/amd64 --network none -v "$PWD/.sdlc:/workspace:ro" {image} \\
+docker run --rm --platform linux/amd64 --network none -v "$PWD/.sdlc:/workspace:ro" --entrypoint /bin/bash {image} \\
   -c '. /workspace/env.sh; cd /app && git reset -q --hard {base} && git clean -qfd && git apply /workspace/agent.diff \\
       && rm -rf .git && bash /workspace/run_script.sh "$@"' _ "$@" > $o 2>&1
 rc=$?
@@ -177,7 +177,7 @@ def extract(row, root: Path) -> Path:
     """The repo at base_commit from the image, as a fresh one-commit git repo (no history to leak)."""
     repo = root / "repo"
     repo.mkdir(parents=True)
-    tar = subprocess.Popen(["docker", "run", "--rm", "--platform", "linux/amd64", image(row), "-c",
+    tar = subprocess.Popen(["docker", "run", "--rm", "--platform", "linux/amd64", "--entrypoint", "/bin/bash", image(row), "-c",
                             f"cd /app && git reset -q --hard {row['base_commit']} && git clean -qfd && tar --exclude=./.git -cf - ."],
                            stdout=subprocess.PIPE)
     subprocess.run(["tar", "-x", "-C", str(repo)], stdin=tar.stdout, check=True)
