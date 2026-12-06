@@ -1,7 +1,7 @@
 """Per-ticket git worktree and the headless Claude agent run inside it.
 
 The agent gets Read/Glob/Grep/Edit/Write (plus Agent for the verifier) and exactly one shell command,
-./.sdlc/run-tests. Everything else it might try through Bash is denied, and the runner checks each
+./.sdlc/run-tests, plus ./.sdlc/rm to delete a tracked file. Everything else it might try through Bash is denied, and the runner checks each
 phase's diff itself, because the edit hook only sees Write/Edit.
 """
 import json
@@ -15,6 +15,7 @@ from pathlib import Path
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 MODEL = "sonnet"
 RUN_TESTS = "./.sdlc/run-tests"
+RM = "./.sdlc/rm"  # the agent's only way to delete a file: git rm, so tracked files inside the worktree only
 TEST_TIMEOUT = 900  # runner-side test runs (repro, checks, verify)
 
 
@@ -59,6 +60,9 @@ def write_wrapper(wt, test_cmd):
     # env -i: tests the agent wrote never see the agent's environment (gateway token, API keys)
     wrapper.write_text(f'#!/bin/sh\nexec env -i PATH="$PATH" HOME="$HOME" PYTHONDONTWRITEBYTECODE=1 {test_cmd} "$@"\n')
     wrapper.chmod(0o755)
+    rm = Path(wt, ".sdlc", "rm")
+    rm.write_text('#!/bin/sh\nexec git rm -q -- "$@"\n')  # no -r: files only
+    rm.chmod(0o755)
 
 
 def remove_worktree(repo, key):
@@ -94,7 +98,7 @@ def run_agent(wt, prompt, *, tools, model=MODEL, budget_usd=2.0, timeout=1800, m
     Returns {"out": final JSON or None, "text", "cost": USD or None, "routing_fail": bool, "model"}."""
     from orchestrator import models  # late import: models reads routing.json
     m = models.resolve(model)
-    allowed = [t for t in tools if t != "Bash"] + ([f"Bash({RUN_TESTS}:*)"] if "Bash" in tools else [])
+    allowed = [t for t in tools if t != "Bash"] + ([f"Bash({RUN_TESTS}:*)", f"Bash({RM}:*)"] if "Bash" in tools else [])
     cmd = ["claude", "-p", "--model", m["model"], "--output-format", "json", "--plugin-dir", str(PLUGIN_ROOT),
            "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--max-turns", str(max_turns),
            "--permission-mode", "acceptEdits", "--tools", *tools, "--allowedTools", *allowed]

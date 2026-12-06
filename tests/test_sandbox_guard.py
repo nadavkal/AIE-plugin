@@ -20,14 +20,16 @@ def call(root, tool, inp, sandbox="1", tools=None):
 
 
 @pytest.mark.parametrize("cmd", ["./.sdlc/run-tests", "./.sdlc/run-tests -q tests/test_a.py -k 'x'",
-                                 "./.sdlc/run-tests sympy/polys/tests/test_polytools.py -k test_factor_terms"])
+                                 "./.sdlc/run-tests sympy/polys/tests/test_polytools.py -k test_factor_terms",
+                                 "./.sdlc/rm lib/old.py"])
 def test_wrapper_allowed(tmp_path, cmd):
     assert call(tmp_path, "Bash", {"command": cmd}) == 0
 
 
 @pytest.mark.parametrize("cmd", ["touch x", "./.sdlc/run-tests; touch x", "./.sdlc/run-tests && rm -rf /",
                                  "./.sdlc/run-tests $(cat ~/.ssh/id_rsa)", "./.sdlc/run-tests | sh",
-                                 "./.sdlc/run-tests > ../out", "cat ../../secret.txt", "./.sdlc/run-testsX"])
+                                 "./.sdlc/run-tests > ../out", "cat ../../secret.txt", "./.sdlc/run-testsX",
+                                 "./.sdlc/rm x; touch y", "./.sdlc/rmX"])
 def test_other_bash_denied(tmp_path, cmd):
     assert call(tmp_path, "Bash", {"command": cmd}) == 2
 

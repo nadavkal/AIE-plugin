@@ -38,7 +38,7 @@ End your reply with JSON only:
 WORK = """Goal: {goal}
 Files you may change: {files}
 Check that must pass when you are done: {run} {check}
-Rules: change only the files above; the only shell command you may run is {run} <test args>; do not touch .sdlc/;
+Rules: change only the files above; the only shell commands you may run are {run} <test args> and ./.sdlc/rm <file> (deletes a file); do not touch .sdlc/;
 make the smallest correct change, correct in general and not only for the check.{prev}
 End your reply with JSON only: {{"status": "done"}} or {{"status": "blocked", "why": "<reason>"}}"""
 

@@ -155,6 +155,9 @@ def check_clean(row) -> bool:
 RUN_SH = """#!/bin/sh
 # ./.sdlc/run-tests <pytest args>, from the ticket worktree. Applies the worktree's changes to the image's own
 # /app (so everything the image built stays in place), drops /app/.git, runs the official run_script.sh.
+# ansible-test takes test files, not pytest ids: `file.py::test` ends in "Target pattern not matched" before any
+# test runs, so run the whole file. shortcut: assumes no spaces in args, true for ansible-test targets.
+grep -q ansible-test .sdlc/run_script.sh 2>/dev/null && set -- $(printf '%s\\n' "$@" | sed 's/::.*//' | awk '!s[$0]++')
 git add -A -- . >/dev/null 2>&1
 git diff --cached --binary {root} > .sdlc/agent.diff
 o=.sdlc/test-out

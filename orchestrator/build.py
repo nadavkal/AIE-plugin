@@ -33,7 +33,7 @@ End your reply with JSON only: {{"plan": "<markdown plan>"}}"""
 BUILD = """You are building ticket {key}. Read .sdlc/{key}/intent.md and the plan in .sdlc/{key}/plan.md.
 Implement the fix. Rules:
 - Do not modify the committed repro test; it must go from failing to passing. Command: {run} {repro_args}
-- The only shell command you may run is {run} <test args>. Run the repro test and the nearby existing tests.
+- The only shell commands you may run are {run} <test args> and ./.sdlc/rm <file> (deletes a file). Run the repro test and the nearby existing tests.
 - Do not touch .sdlc/ or protected paths.
 - When done, ask the verifier agent to check your change against the plan, and fix what it reports.
 End your reply with JSON only, one of:
