@@ -275,12 +275,15 @@ def fresh(n, pool=60, shard="0/1", tag=""):
     """Baseline then run n candidates never run before, one at a time, removing each image after
     (each is ~4 GB). The candidate list grows to `pool`; the seeded order keeps earlier picks first.
     shard "k/N" takes every Nth candidate from k, so N workers split one sample; a tag writes to
-    runs-<tag>-s<k>.jsonl, so a re-run of the same sample on a new pipeline skips nothing run before."""
+    runs-<tag>-s<k>.jsonl, so a re-run of the same sample on a new pipeline skips nothing run before
+    except the ids in <tag>-skip.json."""
     k, N = map(int, shard.split("/"))
     if len(json.loads(CANDIDATES.read_text())) < pool:
         CANDIDATES.write_text(json.dumps([r["instance_id"] for r in select(load_rows(), pool)], indent=1))
     out = CACHE / (f"runs-{tag}-s{k}.jsonl" if tag else "runs.jsonl")
     done = {json.loads(l)["instance_id"] for l in out.read_text().splitlines()} if out.exists() else set()
+    skip = CACHE / f"{tag}-skip.json"  # ids to leave out of a tagged sample, e.g. ones the pipeline was tuned on
+    done |= set(json.loads(skip.read_text())) if tag and skip.exists() else set()
     ran = 0
     for i, row in enumerate(candidates()):
         if ran == n:
