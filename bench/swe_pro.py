@@ -19,6 +19,7 @@ import json
 import random
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -278,6 +279,7 @@ def fresh(n, pool=60, shard="0/1", tag=""):
     runs-<tag>-s<k>.jsonl, so a re-run of the same sample on a new pipeline skips nothing run before
     except the ids in <tag>-skip.json."""
     k, N = map(int, shard.split("/"))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))  # so a kill still runs the cleanup below
     if len(json.loads(CANDIDATES.read_text())) < pool:
         CANDIDATES.write_text(json.dumps([r["instance_id"] for r in select(load_rows(), pool)], indent=1))
     out = CACHE / (f"runs-{tag}-s{k}.jsonl" if tag else "runs.jsonl")
@@ -302,7 +304,10 @@ def fresh(n, pool=60, shard="0/1", tag=""):
             ran += 1
             print(f"{res['bucket']:22} {res['instance_id'][9:70]} {res['minutes']}m agent ${res['agent_usd']} judge ${res['judge_usd']}",
                   flush=True)
-        finally:
+        finally:  # containers left by a killed grade or run-tests, then the image
+            ids = subprocess.run(["docker", "ps", "-aq", "--filter", f"ancestor={image(row)}"], capture_output=True, text=True).stdout.split()
+            if ids:
+                subprocess.run(["docker", "rm", "-f", *ids], capture_output=True)
             subprocess.run(["docker", "rmi", "-f", image(row)], capture_output=True)
     print(f"ran {ran}; details: {out}")
 
