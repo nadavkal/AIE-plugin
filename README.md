@@ -6,6 +6,10 @@ Status: research prototype. It runs end to end on benchmarks (SWE-bench Pro, Amb
 
 ## How it works
 
+<p align="center">
+  <img src="docs/workflow.gif" width="840" alt="Animation that follows one Jira ticket through the pipeline: intake, Gate A with an ask-a-human loop, repro then plan, a routed build that climbs the model ladder after a failed review and a turn cap, and Gate B. It ends zoomed out on the whole pipeline.">
+</p>
+
 1. **Intake.** A ticket becomes `.sdlc/<KEY>/intent.md` (the hydrator).
 2. **Gate A.** An LLM judge decides whether the ticket is clear enough to build. If not, the Ask-a-Human router sends at most 5 questions (Slack, mirrored to Jira), over at most 2 rounds.
 3. **Repro or plan.** Bugs get a failing test first (`orchestrator/repro.py`); features get a plan.

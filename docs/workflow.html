@@ -1,0 +1,250 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AIE plugin workflow</title>
+<!-- Source of docs/workflow.gif. Open in a browser to watch; `node docs/workflow_gif.mjs` re-renders the GIF. -->
+<style>
+  html, body { margin: 0; background: #0d1117; }
+  #stage { position: relative; width: 840px; height: 600px; overflow: hidden; background: #0d1117;
+    font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; color: #e6edf3; }
+  #top, #bot { position: absolute; left: 0; width: 840px; box-sizing: border-box; background: #0d1117;
+    display: flex; align-items: center; }
+  #top { top: 0; height: 46px; padding: 0 18px; justify-content: space-between; border-bottom: 1px solid #21262d; }
+  #top b { font-size: 16px; } #top span.sub { color: #7d8590; font-size: 14px; margin-left: 8px; }
+  #state { font: 600 13px ui-monospace, Menlo, monospace; padding: 4px 10px; border-radius: 12px; border: 1.5px solid; }
+  #top .lbl { color: #7d8590; font-size: 12px; margin-right: 8px; }
+  #bot { bottom: 0; height: 40px; padding: 0 12px; gap: 8px; border-top: 1px solid #21262d; }
+  #bot div { flex: 1; font-size: 12.5px; font-weight: 600; padding-top: 6px; border-top: 3px solid #21262d; color: #484f58; }
+  svg { position: absolute; left: 0; top: 46px; width: 840px; height: 514px; }
+  svg text { font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; }
+  svg .m { font-family: ui-monospace, Menlo, monospace; }
+</style>
+<div id="stage">
+  <svg id="w" xmlns="http://www.w3.org/2000/svg"></svg>
+  <div id="top"><div><b>AIE plugin</b><span class="sub" id="sub">follow one ticket through the pipeline</span></div>
+    <div><span class="lbl">state</span><span id="state"></span></div></div>
+  <div id="bot"></div>
+</div>
+<script>
+const CW = 440, CH = 200, GX = 110, LEFT = 130, GUT = 60, W = 3420, H = 2260, VA = 840 / 514, VW = 960;
+const X = c => LEFT + c * (CW + GX);
+const R1 = 250, R2 = 730, R3 = 1210, RF = 1540, R4 = 1970;
+const PH = [['Intake', '#58a6ff'], ['Gate A', '#bc8cff'], ['Repro + plan', '#39c5cf'], ['Routed build', '#3fb950'], ['Gate B', '#f0883e']];
+const COL = { ok: '#3fb950', warn: '#d29922', bad: '#f85149', dim: '#7d8590', txt: '#c9d1d9' };
+const RUNGS = [['DeepSeek', 86], ['Haiku', 62], ['Sonnet', 72], ['Opus', 58]];
+
+// c: column, y: row top, p: phase, t: title, l: lines ({v} = a variable set by the steps below)
+const cards = {
+  a1: { c: 0, y: R1, p: 0, t: 'Jira ticket', l: ['`KING-123` gets the `ai-ready` label', 'priority: standard or P1', 'this one is a bug'] },
+  a2: { c: 1, y: R1, p: 0, t: 'Poll, not webhooks', l: ['`cli.py ready` · `cli.py poll`', 'Jira + Slack: claude.ai connectors', 'GitHub: `gh`'] },
+  a3: { c: 2, y: R1, p: 0, t: 'Hydrator', l: ['writes `.sdlc/KING-123/intent.md`', 'sets the scale: bug · feature · system', 'state in SQLite: resumes from disk'] },
+  b1: { c: 3, y: R1, p: 1, t: 'Ambiguity scan', l: ['an LLM judge lists what is missing', 'fixed rules make the call', { v: 'verdict' }] },
+  b2: { c: 4, y: R1, p: 1, t: 'Ask a human', l: ['≤ 5 questions, each with a default', 'by kind: Slack · Jira · GitHub', '≤ 2 rounds · remind 24h · expire 48h', 'P1: on-call after 1h'] },
+  b3: { c: 5, y: R1, p: 1, t: 'Answers', l: ['saved to `clarifications.md`', '"thanks, will check" is no answer', 'then hydrate and judge again'] },
+  c1: { c: 0, y: R2, p: 2, t: 'Worktree per ticket', l: ['its own git worktree and branch', 'tests only via `./.sdlc/run-tests`', 'Jira edit mid-build: cancel, re-hydrate'] },
+  c2: { c: 1, y: R2, p: 2, t: 'Repro first', l: ['the agent writes a failing test', 'the runner records `repro.json`', 'edit guard: no source edit before it', { v: 'repro' }] },
+  c3: { c: 2, y: R2, p: 2, t: 'Plan', l: ['a read-only agent writes `plan.md`', 'bug: accepted automatically', 'feature: a human accepts it'] },
+  c4: { c: 3, y: R2, p: 2, t: 'Split into tasks', l: ['≤ 6 atomic tasks', 'each: goal · files · check · type', 'one run first notes tests already failing'] },
+  d1: { c: 0, y: R3, p: 3, t: 'Pick the rung', l: [{ v: 'task' }], pills: 1 },
+  d2: { c: 1, y: R3, p: 3, t: 'Sandboxed agent', l: ['Bash: only `./.sdlc/run-tests`', 'files: only inside the worktree', 'secret-like files are blocked', { v: 'agent' }] },
+  d3: { c: 2, y: R3, p: 3, t: 'Two hard checks', l: [{ v: 'm1' }, { v: 'm2' }, 'tests already failing are excused'] },
+  d4: { c: 3, y: R3, p: 3, t: 'Opus review', l: ['sees the ticket and earlier tasks', 'edits to existing tests are flagged', { v: 'review' }] },
+  d5: { c: 4, y: R3, p: 3, t: 'Keep the task', l: ['the runner commits, not the agent', 'logged in `routing.jsonl`', { v: 'kept' }] },
+  f:  { c: 1, y: RF, p: 3, t: 'On a miss', l: ['one retry on the same model', 'still failing: next rung up', 'timeout or turn cap: up at once', 'same stray files twice: re-split'] },
+  e1: { c: 0, y: R4, p: 4, t: 'Scout: 7 rules, all must pass', grid: ['≤ 10 files', 'no protected paths', 'no new top-level dirs', 'no breaking API change', 'tests green', 'review passed', 'no active P1'], l: [], tag: 'built as a function · not wired yet' },
+  e2: { c: 1, y: R4, p: 4, t: 'Human approval', planned: 'HUMAN_APPROVAL' },
+  e3: { c: 2, y: R4, p: 4, t: 'Auto-ship', planned: 'AUTO_SHIPPING' },
+  e4: { c: 3, y: R4, p: 4, t: 'Monitor', planned: 'MONITORING' },
+  e5: { c: 4, y: R4, p: 4, t: 'Completed', planned: 'COMPLETED' },
+};
+for (const k in cards) { const c = cards[k]; c.x = X(c.c); c.cx = c.x + CW / 2; c.cy = c.y + CH / 2; c.b = c.y + CH; }
+const K = cards, row = (a, b) => [[K[a].x + CW, K[a].cy], [K[b].x, K[b].cy]];
+const wrap = (a, b, y) => [[K[a].cx, K[a].b], [K[a].cx, y], [GUT, y], [GUT, K[b].cy], [K[b].x, K[b].cy]];
+// pts: the drawn connector; label: [text, x, y]
+const edges = {
+  a12: { pts: row('a1', 'a2') }, a23: { pts: row('a2', 'a3') }, a3b1: { pts: row('a3', 'b1') },
+  b12: { pts: row('b1', 'b2'), label: ['ambiguous', K.b1.x + CW + 55, K.b1.cy - 12] }, b23: { pts: row('b2', 'b3') },
+  b31: { pts: [[K.b3.cx, R1], [K.b3.cx, R1 - 38], [K.b1.cx + 90, R1 - 38], [K.b1.cx + 90, R1]], label: ['judge again', K.b2.cx, R1 - 50] },
+  b1c1: { pts: wrap('b1', 'c1', R1 + CH + 55), label: ['clear', K.b1.cx - 70, R1 + CH + 43] },
+  c12: { pts: row('c1', 'c2') }, c23: { pts: row('c2', 'c3') }, c34: { pts: row('c3', 'c4') },
+  c4d1: { pts: wrap('c4', 'd1', R2 + CH + 55) },
+  d12: { pts: row('d1', 'd2') }, d23: { pts: row('d2', 'd3') }, d34: { pts: row('d3', 'd4') },
+  d45: { pts: row('d4', 'd5'), label: ['PASS', K.d4.x + CW + 55, K.d4.cy - 12] },
+  d4f: { pts: [[K.d4.cx, K.d4.b], [K.d4.cx, K.f.cy], [K.f.x + CW, K.f.cy]], label: ['FAIL', K.d4.cx + 40, K.d4.b + 40] },
+  d2f: { pts: [[K.d2.cx, K.d2.b], [K.d2.cx, RF]], label: ['no reply', K.d2.cx + 58, K.d2.b + 40] },
+  fd1: { pts: [[K.f.x, K.f.cy], [K.d1.cx, K.f.cy], [K.d1.cx, K.d1.b]], label: ['next rung', K.d1.cx + 62, K.f.cy - 14] },
+  d5e1: { pts: wrap('d5', 'e1', RF + CH + 35) },
+  e12: { pts: row('e1', 'e2'), dash: 1 }, e23: { pts: row('e2', 'e3'), dash: 1 }, e34: { pts: row('e3', 'e4'), dash: 1 }, e45: { pts: row('e4', 'e5'), dash: 1 },
+};
+const M1 = "diff stays in the task's files", M2 = 'check fails before, passes after';
+const V0 = { m1: [M1, 'dim'], m2: [M2, 'dim'], task: ['type sets the start rung', 'txt'], rung: -1, dead: [] };
+// k: card, e: edge ridden to get there, hop/hold: seconds, st: state shown, v: variables set on arrival, timed: [[seconds into the hold, v]]
+const STEPS = [
+  { k: 'a1', hold: 1.3, st: 'INGESTED' },
+  { k: 'a2', e: 'a12', hold: 1.2 },
+  { k: 'a3', e: 'a23', hold: 1.3, st: 'HYDRATING' },
+  { k: 'b1', e: 'a3b1', hold: 1.3, st: 'GATE_A_EVAL', v: { verdict: ['verdict: ambiguous', 'warn'] } },
+  { k: 'b2', e: 'b12', hold: 1.5, st: 'WAITING_FOR_HUMAN' },
+  { k: 'b3', e: 'b23', hold: 1.2, st: 'HYDRATING' },
+  { k: 'b1', e: 'b31', hop: .6, hold: .9, st: 'GATE_A_EVAL', v: { verdict: ['verdict: clear · bug needs a repro', 'ok'] } },
+  { k: 'c1', e: 'b1c1', hop: .85, hold: 1.2 },
+  { k: 'c2', e: 'c12', hold: 1.5, timed: [[.5, { repro: ['✓ recorded: the test fails', 'ok'] }]] },
+  { k: 'c3', e: 'c23', hold: 1.2, st: 'READY_FOR_PLAN' },
+  { k: 'c4', e: 'c34', hold: 1.3, st: 'BUILDING' },
+  { k: 'd1', e: 'c4d1', hop: .85, hold: 1.3, v: { task: ['task 1 of 3 · type `edit-code`', 'txt'], rung: 0 } },
+  { k: 'd2', e: 'd12', hold: 1.2, v: { agent: ['running on DeepSeek', 'dim'] } },
+  { k: 'd3', e: 'd23', hold: 1.2, timed: [[.3, { m1: ['✓ ' + M1, 'ok'] }], [.6, { m2: ['✓ ' + M2, 'ok'] }]] },
+  { k: 'd4', e: 'd34', hold: 1.7, timed: [[.4, { review: ['verdict: FAIL', 'bad'] }], [.85, { review: ['verdict: FAIL · the retry fails too', 'bad'] }]] },
+  { k: 'f', e: 'd4f', hop: .55, hold: 1.4 },
+  { k: 'd1', e: 'fd1', hop: .55, hold: .8, v: { rung: 1, dead: [0], m1: V0.m1, m2: V0.m2, review: null, agent: ['running on Haiku', 'dim'] } },
+  { k: 'd2', e: 'd12', hold: 1.0, timed: [[.35, { agent: ['turn cap hit: no reply', 'warn'] }]] },
+  { k: 'f', e: 'd2f', hop: .4, hold: .6 },
+  { k: 'd1', e: 'fd1', hop: .55, hold: .8, v: { rung: 2, dead: [0, 1], agent: ['running on Sonnet', 'dim'] } },
+  { k: 'd2', e: 'd12', hold: .3, v: { agent: ['done on Sonnet', 'ok'] } },
+  { k: 'd3', e: 'd23', hold: .5, v: { m1: ['✓ ' + M1, 'ok'], m2: ['✓ ' + M2, 'ok'] } },
+  { k: 'd4', e: 'd34', hold: .9, v: { review: ['verdict: PASS', 'ok'] } },
+  { k: 'd5', e: 'd45', hold: 1.6, v: { kept: ['kept: task 1 of 3', 'ok'] }, timed: [[.45, { kept: ['kept: task 2 of 3', 'ok'] }], [.8, { kept: ['kept: all 3 tasks', 'ok'] }]] },
+  { k: 'e1', e: 'd5e1', hop: .85, hold: 2.5, st: 'GATE_B_EVAL' },
+];
+const HOP = .45, ZOOM = 1.5, END = 3.2, SPEED = 1.12;  // SPEED scales the whole timeline
+
+// ---------- build the world ----------
+const NS = 'http://www.w3.org/2000/svg', svg = document.getElementById('w');
+function el(tag, at, parent, text) { const e = document.createElementNS(NS, tag); for (const a in at) e.setAttribute(a, at[a]); if (text != null) e.textContent = text; (parent || svg).appendChild(e); return e; }
+function rich(e, s) { e.textContent = ''; s.split('`').forEach((part, i) => part && el('tspan', i % 2 ? { class: 'm', fill: '#a5d6ff', 'font-size': '.93em' } : {}, e, part)); }
+const dockOf = c => [c.x + CW - 95, c.y];
+// the ticket rides the card's border between its dock (top edge) and a connector end, never across the text
+const border = (c, [px, py]) => py === c.y ? [] : px === c.x ? [[c.x, c.y]] : px === c.x + CW ? [[c.x + CW, c.y]] : [[c.x + CW, c.y], [c.x + CW, c.b]];
+
+[['1', 'INTAKE', '', 0, R1, 0], ['2', 'GATE A', 'clear enough to build?', 3, R1, 1], ['3', 'REPRO, THEN PLAN', '', 0, R2, 2],
+ ['4', 'ROUTED BUILD', 'each task on the cheapest model that passes', 0, R3, 3], ['5', 'GATE B', 'can it ship without a human?', 0, R4, 4]].forEach(([n, name, sub, c, y, p]) => {
+  const t = el('text', { x: X(c), y: y - 100, 'font-size': 60, 'font-weight': 800, fill: '#e6edf3' });
+  el('tspan', { fill: PH[p][1] }, t, n + '  '); el('tspan', {}, t, name);
+  if (sub) el('tspan', { 'font-size': 30, 'font-weight': 500, fill: '#7d8590', dx: 26 }, t, sub);
+});
+el('text', { x: X(1), y: R4 - 22, 'font-size': 22, 'font-weight': 700, fill: '#7d8590', 'letter-spacing': 3 }, null, 'PLANNED · IN THE STATE MACHINE, NOT BUILT');
+
+for (const id in edges) {
+  const e = edges[id], p = e.pts, a = p[p.length - 2], b = p[p.length - 1], an = Math.atan2(b[1] - a[1], b[0] - a[0]);
+  const tip = (d, w) => [b[0] - d * Math.cos(an) + w * Math.sin(an), b[1] - d * Math.sin(an) - w * Math.cos(an)];
+  e.line = el('path', { d: 'M' + p.map(q => q.join(',')).join('L'), fill: 'none', stroke: '#30363d', 'stroke-width': 3, 'stroke-linejoin': 'round', 'stroke-dasharray': e.dash ? '9 9' : '' });
+  e.head = el('polygon', { points: [b, tip(15, 7), tip(15, -7)].map(q => q.join(',')).join(' '), fill: '#30363d' });
+  if (e.label) e.text = el('text', { x: e.label[1], y: e.label[2], 'font-size': 17, 'font-weight': 600, fill: '#7d8590', 'text-anchor': 'middle' }, null, e.label[0]);
+}
+
+for (const k in cards) {
+  const c = cards[k], g = el('g');
+  c.rect = el('rect', { x: c.x, y: c.y, width: CW, height: CH, rx: 16, fill: '#161b22', stroke: '#30363d', 'stroke-width': 2, 'stroke-dasharray': c.planned ? '8 7' : '' }, g);
+  c.title = el('text', { x: c.x + 24, y: c.y + 46, 'font-size': 28, 'font-weight': 700, fill: '#7d8590' }, g, c.t);
+  c.lines = [];
+  if (c.planned) { el('text', { x: c.x + 24, y: c.y + 86, 'font-size': 18, fill: '#484f58', class: 'm' }, g, c.planned); continue; }
+  (c.l || []).forEach((s, i) => {
+    const t = el('text', { x: c.x + 24, y: c.y + 86 + i * 29, 'font-size': 19, fill: COL.txt, opacity: 0 }, g);
+    if (typeof s === 'string') rich(t, s); else t.v = s.v;
+    c.lines.push(t);
+  });
+  (c.grid || []).forEach((s, i) => c.lines.push(el('text', { x: c.x + 24 + (i % 2) * 205, y: c.y + 84 + (i >> 1) * 25, 'font-size': 17.5, fill: COL.txt, opacity: 0 }, g, '· ' + s)));
+  if (c.tag) c.lines.push(el('text', { x: c.x + 24, y: c.y + 181, 'font-size': 17, 'font-weight': 600, fill: COL.warn, opacity: 0 }, g, c.tag));
+  if (c.pills) {
+    let px = c.x + 24; c.pill = [];
+    RUNGS.forEach(([name, w]) => {
+      const r = el('rect', { x: px, y: c.y + 102, width: w, height: 30, rx: 15, fill: 'none', stroke: '#30363d', 'stroke-width': 1.5 }, g);
+      const t = el('text', { x: px + w / 2, y: c.y + 123, 'font-size': 16, 'font-weight': 600, 'text-anchor': 'middle', fill: '#7d8590' }, g, name);
+      const s = el('line', { x1: px + 8, x2: px + w - 8, y1: c.y + 117, y2: c.y + 117, stroke: COL.bad, 'stroke-width': 2, opacity: 0 }, g);
+      c.pill.push([r, t, s]); px += w + 8;
+    });
+    el('text', { x: c.x + 24, y: c.y + 150, 'font-size': 13, fill: '#7d8590' }, g, 'gateway');
+    el('text', { x: c.x + 24 + 94, y: c.y + 150, 'font-size': 13, fill: '#7d8590' }, g, 'Claude');
+    const t = el('text', { x: c.x + 24, y: c.y + 180, 'font-size': 19, fill: COL.txt, opacity: 0 }, g);
+    rich(t, '`security` · `production` · `money`: Claude only'); c.lines.push(t);
+  }
+}
+
+// always-on panel (right column, rows 2 to 4)
+{ const px = X(5), py = R2, ph = R4 + CH - R2;
+  el('rect', { x: px, y: py, width: CW, height: ph, rx: 16, fill: '#11161d', stroke: '#30363d', 'stroke-width': 2 });
+  el('text', { x: px + 28, y: py + 74, 'font-size': 46, 'font-weight': 800, fill: '#e6edf3' }, null, 'ALWAYS ON');
+  el('text', { x: px + 28, y: py + 112, 'font-size': 24, fill: '#7d8590' }, null, 'deterministic hooks, not prompts');
+  [['pre_edit_guard', 'protected paths', '10-file cap · repro-first'], ['sandbox_guard', 'Bash: run-tests only', 'files: worktree only'],
+   ['connector_guard', 'one connector tool', 'per call'], ['state machine', '13 states in SQLite', 'every step resumes from disk']].forEach(([a, b, c], i) => {
+    const y = py + 215 + i * 262;
+    el('line', { x1: px + 28, x2: px + CW - 28, y1: y - 62, y2: y - 62, stroke: '#30363d', 'stroke-width': 2 });
+    el('text', { x: px + 28, y, 'font-size': 38, 'font-weight': 700, fill: '#f0883e', class: 'm' }, null, a);
+    el('text', { x: px + 28, y: y + 50, 'font-size': 27, fill: COL.txt }, null, b);
+    el('text', { x: px + 28, y: y + 86, 'font-size': 27, fill: COL.txt }, null, c);
+  });
+}
+
+const token = el('g');
+el('rect', { x: -78, y: -19, width: 156, height: 38, rx: 19, fill: '#e6edf3', stroke: '#0d1117', 'stroke-width': 4 }, token);
+el('rect', { x: -64, y: -9, width: 18, height: 18, rx: 4, fill: '#2684ff' }, token);
+el('text', { x: -38, y: 6.5, 'font-size': 18, 'font-weight': 700, fill: '#0d1117', class: 'm' }, token, 'KING-123');
+
+const bot = document.getElementById('bot');
+const tabs = PH.map(([n], i) => { const d = document.createElement('div'); d.textContent = (i + 1) + '  ' + n; bot.appendChild(d); return d; });
+
+// ---------- timeline ----------
+let T = 0, st = '';
+STEPS.forEach((s, i) => {
+  const c = K[s.k], d = dockOf(c);
+  const from = i && K[STEPS[i - 1].k], pts = i && edges[s.e].pts;
+  s.path = !i ? [d] : from.y === c.y && pts.length === 2 ? [dockOf(from), d]
+    : [dockOf(from), ...border(from, pts[0]), ...pts, ...border(c, pts[pts.length - 1]).reverse(), d];
+  s.len = s.path.slice(1).map((p, j) => Math.hypot(p[0] - s.path[j][0], p[1] - s.path[j][1]));
+  s.t0 = T; s.hop = i ? (s.hop || HOP) : 0; s.t1 = T + s.hop; T = s.t1 + s.hold;
+  st = s.st = s.st || st;
+  if (c.first == null) c.first = i ? s.t1 : -9;
+});
+const T_ZOOM = T, DURATION = T + ZOOM + END;
+const ease = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+function along(s, f) {
+  const total = s.len.reduce((a, b) => a + b, 0); let d = f * total;
+  for (let j = 0; j < s.len.length; j++) { if (d <= s.len[j] || j === s.len.length - 1) { const a = s.path[j], b = s.path[j + 1], u = s.len[j] ? Math.min(1, d / s.len[j]) : 1; return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]; } d -= s.len[j]; }
+  return s.path[0];
+}
+
+function seek(t) {
+  t = Math.max(0, Math.min(DURATION - 1e-6, t * SPEED));
+  let i = 0; while (i + 1 < STEPS.length && STEPS[i + 1].t0 <= t) i++;
+  const s = STEPS[i], arrived = t >= s.t1, over = t >= T_ZOOM;
+  const pos = arrived ? s.path[s.path.length - 1] : along(s, ease((t - s.t0) / s.hop));
+
+  const v = { ...V0 }, rode = new Set();
+  STEPS.forEach((q, j) => {
+    if (j > i || (j === i && !arrived)) return;
+    Object.assign(v, q.v); (q.timed || []).forEach(([dt, w]) => t >= q.t1 + dt && Object.assign(v, w));
+    if (q.e) rode.add(q.e);
+  });
+
+  for (const k in cards) {
+    const c = cards[k]; if (c.planned) continue;
+    const seen = c.first != null && t >= c.first, active = !over && arrived && s.k === k, col = PH[c.p][1];
+    c.rect.setAttribute('stroke', seen ? col : '#30363d'); c.rect.setAttribute('stroke-width', active ? 4 : 2);
+    c.rect.setAttribute('stroke-opacity', active || !seen ? 1 : .6); c.rect.setAttribute('fill', active ? '#1c2330' : '#161b22');
+    c.title.setAttribute('fill', seen ? '#e6edf3' : '#7d8590');
+    c.lines.forEach((ln, n) => {
+      let show = seen && t >= c.first + .08 + n * .07;
+      if (ln.v) { const val = v[ln.v]; if (val) { rich(ln, val[0]); ln.setAttribute('fill', COL[val[1]]); ln.setAttribute('font-weight', val[1] === 'txt' || val[1] === 'dim' ? 400 : 700); } else show = false; }
+      ln.setAttribute('opacity', show ? 1 : 0);
+    });
+    if (c.pill) c.pill.forEach(([r, tx, strike], n) => {
+      const cur = v.rung === n, dead = v.dead.includes(n);
+      r.setAttribute('fill', cur ? COL.ok : 'none'); r.setAttribute('stroke', cur ? COL.ok : dead ? COL.bad : '#30363d');
+      tx.setAttribute('fill', cur ? '#0d1117' : dead ? COL.bad : '#7d8590'); strike.setAttribute('opacity', dead ? 1 : 0);
+    });
+  }
+  for (const id in edges) { const e = edges[id], c = rode.has(id) ? PH[K[STEPS.find(q => q.e === id).k].p][1] : '#30363d'; e.line.setAttribute('stroke', c); e.head.setAttribute('fill', c); if (e.text) e.text.setAttribute('fill', rode.has(id) ? '#e6edf3' : '#7d8590'); }
+  token.setAttribute('transform', `translate(${pos[0]},${pos[1]})`);
+
+  // camera: locked to the ticket, then one zoom-out
+  let cx = pos[0] - (CW / 2 - 95) , cy = pos[1] + CH / 2 - 70, w = VW;
+  if (over) { const z = ease(Math.min(1, (t - T_ZOOM) / ZOOM)); cx += (W / 2 - cx) * z; cy += (H / 2 - cy) * z; w = VW * Math.pow(Math.max(W, H * VA) / VW, z); }
+  const h = w / VA; svg.setAttribute('viewBox', `${(cx - w / 2).toFixed(1)} ${(cy - h / 2).toFixed(1)} ${w.toFixed(1)} ${h.toFixed(1)}`);
+
+  const at = arrived || !i ? s : STEPS[i - 1], p = K[at.k].p, chip = document.getElementById('state');
+  chip.textContent = at.st; chip.style.color = chip.style.borderColor = PH[p][1];
+  document.getElementById('sub').textContent = over ? 'the whole pipeline, end to end' : 'follow one ticket through the pipeline';
+  tabs.forEach((d, n) => { d.style.borderTopColor = n <= p ? PH[n][1] : '#21262d'; d.style.color = n === p && !over ? '#e6edf3' : n <= p ? '#8b949e' : '#484f58'; });
+}
+window.seek = seek; window.DURATION = DURATION / SPEED; seek(0);
+if (!location.search.includes('capture')) { const t0 = performance.now(); (function loop(now) { seek(((now - t0) / 1000) % window.DURATION); requestAnimationFrame(loop); })(t0); }
+</script>
