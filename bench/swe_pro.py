@@ -284,6 +284,8 @@ def fresh(n, pool=60):
             break
         if row["instance_id"] in done:
             continue
+        if subprocess.run(["docker", "volume", "create", "aie-probe"], capture_output=True).returncode:
+            sys.exit("docker down or read-only; stopping so candidates are not skipped")  # a skip would mis-count them as failing baseline
         subprocess.run(["docker", "pull", "-q", "--platform", "linux/amd64", image(row)], capture_output=True)
         try:
             if not check_clean(row):
