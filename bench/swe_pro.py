@@ -271,18 +271,21 @@ def run_one(row, cap_s=3600) -> dict:
     return res
 
 
-def fresh(n, pool=60):
+def fresh(n, pool=60, shard="0/1", tag=""):
     """Baseline then run n candidates never run before, one at a time, removing each image after
-    (each is ~4 GB). The candidate list grows to `pool`; the seeded order keeps earlier picks first."""
+    (each is ~4 GB). The candidate list grows to `pool`; the seeded order keeps earlier picks first.
+    shard "k/N" takes every Nth candidate from k, so N workers split one sample; a tag writes to
+    runs-<tag>-s<k>.jsonl, so a re-run of the same sample on a new pipeline skips nothing run before."""
+    k, N = map(int, shard.split("/"))
     if len(json.loads(CANDIDATES.read_text())) < pool:
         CANDIDATES.write_text(json.dumps([r["instance_id"] for r in select(load_rows(), pool)], indent=1))
-    out = CACHE / "runs.jsonl"
+    out = CACHE / (f"runs-{tag}-s{k}.jsonl" if tag else "runs.jsonl")
     done = {json.loads(l)["instance_id"] for l in out.read_text().splitlines()} if out.exists() else set()
     ran = 0
-    for row in candidates():
+    for i, row in enumerate(candidates()):
         if ran == n:
             break
-        if row["instance_id"] in done:
+        if i % N != k or row["instance_id"] in done:
             continue
         if subprocess.run(["docker", "volume", "create", "aie-probe"], capture_output=True).returncode:
             sys.exit("docker down or read-only; stopping so candidates are not skipped")  # a skip would mis-count them as failing baseline
@@ -320,6 +323,6 @@ if __name__ == "__main__":
     if sys.argv[1] == "run":
         run(int(sys.argv[2]), sys.argv[3:])  # optional id substrings pick instances
     elif sys.argv[1] == "fresh":
-        fresh(int(sys.argv[2]), *map(int, sys.argv[3:4]))
+        fresh(int(sys.argv[2]), *map(int, sys.argv[3:4]), *sys.argv[4:6])  # fresh N [POOL [k/N [TAG]]]
     else:
         baseline(int(sys.argv[2]))

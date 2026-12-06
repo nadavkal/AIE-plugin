@@ -74,8 +74,8 @@ def test_escalates_after_two_failures_per_rung(repo):
         return {"out": {"status": "done"}}
     a = fake(worker)
     assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
-    assert a.seen == [DS, DS, "gw:glm5.3", "gw:glm5.3", "haiku"]
-    assert [e["result"] for e in log(repo)] == ["check_fail"] * 4 + ["pass"]
+    assert a.seen == [DS, DS, "haiku"]
+    assert [e["result"] for e in log(repo)] == ["check_fail"] * 2 + ["pass"]
 
 
 def test_unreachable_model_is_skipped_without_retry(repo):
@@ -86,7 +86,7 @@ def test_unreachable_model_is_skipped_without_retry(repo):
         return {"out": {"status": "done"}}
     a = fake(worker)
     assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
-    assert a.seen == [DS, "gw:glm5.3"]
+    assert a.seen == [DS, "haiku"]
 
 
 def test_out_of_scope_edit_is_discarded(repo):
@@ -149,7 +149,7 @@ def test_every_rung_failing_rejects_the_build(repo):
     c = ctx(repo, a)
     t = run_bug(c)
     assert t.state == S.BUILDING and "failed on every model" in c.adapters["jira"].posts[-1][2]
-    assert a.seen == [DS] * 2 + ["gw:glm5.3"] * 2 + ["haiku"] * 2 + ["sonnet"] * 2 + ["opus"] * 2
+    assert a.seen == [DS] * 2 + ["haiku"] * 2 + ["sonnet"] * 2 + ["opus"] * 2
     assert runner.changed(runner.worktree_path(repo, "B-1")) == []
 
 
@@ -301,7 +301,7 @@ def test_no_reply_is_not_a_refusal(repo):
     a = fake(worker, [TASK])
     assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
     assert [e["result"] for e in log(repo)] == ["no_reply", "no_reply", "pass"]
-    assert a.seen == [DS, "gw:glm5.3", "haiku"]  # no same-model retry after a run that did not finish
+    assert a.seen == [DS, "haiku", "sonnet"]  # no same-model retry after a run that did not finish
 
 
 def test_timeout_moves_to_the_next_model(repo):
@@ -312,7 +312,7 @@ def test_timeout_moves_to_the_next_model(repo):
         return {"out": {"status": "done"}}
     a = fake(worker, [TASK])
     assert run_bug(ctx(repo, a)).state == S.GATE_B_EVAL
-    assert a.seen == [DS, "gw:glm5.3"] and log(repo)[0]["result"] == "timeout"
+    assert a.seen == [DS, "haiku"] and log(repo)[0]["result"] == "timeout"
 
 
 def test_validate_strips_runner_prefix_from_check():
