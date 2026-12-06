@@ -10,7 +10,8 @@ Usage:
   python -m bench.swe_pro baseline <n>      # no model: gold must resolve, empty patch must not
   python -m bench.swe_pro run <n> [id ...]  # the pipeline on the first n baseline-clean candidates (paid);
                                             # id substrings pick specific ones
-  python -m bench.swe_pro fresh <n>         # baseline + run n never-run candidates, image removed after each (paid)
+  python -m bench.swe_pro fresh <n> [pool]  # baseline + run n never-run candidates, image removed after each (paid);
+                                            # pool: candidate list size to draw from (default 60)
 Candidates: a seeded pick written to bench/data/swe_pro_candidates.json by `select`.
 """
 import ast
@@ -317,6 +318,6 @@ if __name__ == "__main__":
     if sys.argv[1] == "run":
         run(int(sys.argv[2]), sys.argv[3:])  # optional id substrings pick instances
     elif sys.argv[1] == "fresh":
-        fresh(int(sys.argv[2]))
+        fresh(int(sys.argv[2]), *map(int, sys.argv[3:4]))
     else:
         baseline(int(sys.argv[2]))
