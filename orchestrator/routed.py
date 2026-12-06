@@ -47,6 +47,9 @@ PASS only if the diff does exactly the goal, is correct in general (not just for
 special-cases nothing to make a test pass, changes nothing unrelated, and leaves no debug code.
 An existing test's expected behaviour may change only when the goal explicitly asks for that new behaviour;
 a test edited to fit the code is a FAIL.
+The goal is the planner's reading of the ticket and can be wrong. Before you FAIL a change for leaving out part of the
+goal, check the changed files' full text (shown after the diff) that the part is right to do (an import called unused
+must be unused); if it is not, the change was right to leave it out.
 Earlier tasks of the same build may already have done part of the goal; their changes are shown before the diff.
 Judge the goal against both together.
 The ticket comes first, for reference only: judge the goal, not the whole ticket. But any exact value the ticket
@@ -59,7 +62,7 @@ Reply with JSON only: {"verdict": "PASS" or "FAIL", "reasons": ["..."]}"""
 
 def default_review(goal, files, diff, check_tail):
     try:
-        out, cost = llm.ask_json(REVIEW, f"GOAL: {goal}\nFILES: {', '.join(files)}\nCHECK OUTPUT (passed):\n{check_tail[-800:]}\n\nDIFF:\n{diff[:30000]}",
+        out, cost = llm.ask_json(REVIEW, f"GOAL: {goal}\nFILES: {', '.join(files)}\nCHECK OUTPUT (passed):\n{check_tail[-800:]}\n\nDIFF:\n{diff[:50000]}",
                                  model=models.config()["reviewer"], budget_usd=1.0)
     except ValueError as e:  # unreadable verdict: a failed review, not a crashed build
         return False, [f"review unreadable: {e}"[:300]], None
@@ -132,6 +135,7 @@ def build(c, t):
             return reject("task split unusable: " + "; ".join(probs))
         Path(c.repo, ".sdlc", t.key, "tasks.json").write_text(json.dumps(tasks, indent=2))
         repro_files = _repro_files(wt)
+        repro_lines = _repro_lines(wt)
         broken = _broken(wt, tasks, c.test_cmd, repro_args)  # tests already failing on the untouched code
         replan = None  # (task, log result, reason for the planner)
         tests_edited = set()  # existing test files whose lines a kept task changed: a human checks these
@@ -168,9 +172,14 @@ def build(c, t):
                         break  # model unusable: next rung, no retry
                     files = runner.changed(wt)
                     # the repro test file may gain tests (it is often the file a new test belongs in), but the
-                    # repro test itself must not change: no removed or changed lines there
-                    extra = [f for f in files if f not in task["files"] and f not in repro_files]
-                    bad = extra + _edited_tests(wt, [f for f in files if f in repro_files])
+                    # repro test itself must not change. Older tests in that file may change when the task lists
+                    # the file (a contract change, flagged to the reviewer and a human); if not, the edit counts
+                    # as an extra file, so a repeat re-splits the task
+                    old = _edited_tests(wt, [f for f in files if f in repro_files])
+                    repro_hit = [f for f in old if _removes(wt, f, repro_lines)]
+                    extra = [f for f in files if f not in task["files"] and f not in repro_files] + [
+                        f for f in old if f not in repro_hit and f not in task["files"]]
+                    bad = extra + repro_hit
                     result, why = None, ""
                     if r["out"] is None and r["text"].startswith(("no reply:", "timed out after")):
                         # looped to the turn cap or hung: not a refusal, and a retry on the same model rarely
@@ -208,7 +217,7 @@ def build(c, t):
                             if earlier:
                                 diff = (f"EARLIER TASKS OF THIS BUILD ALREADY CHANGED THESE FILES:\n{earlier[:8000]}\n\n"
                                         f"THIS TASK'S DIFF:\n{diff}")
-                            ok, reasons, rc_cost = c.review(task["goal"], task["files"], ticket + diff, tail)
+                            ok, reasons, rc_cost = c.review(task["goal"], task["files"], ticket + diff + _after(wt, files), tail)
                             c.costs.append(rc_cost or 0.0)
                             if cancelled():  # a Jira edit during review: the worktree may be gone
                                 return c.store.get(t.key)
@@ -335,6 +344,31 @@ def _edited_tests(wt, files) -> list:
             if removed:
                 out.append(f)
     return out
+
+
+def _after(wt, files, cap=15000) -> str:
+    """Full text of the changed app files after the change, so the reviewer can check the goal against the code
+    and not only the diff (a planner's goal once said to drop an import still used elsewhere in the file)."""
+    out = ""
+    for f in files:
+        p = Path(wt, f)
+        if not is_test(f) and p.is_file() and len(out) < cap:
+            out += f"\n\nFULL FILE AFTER THE CHANGE: {f}\n" + p.read_text(errors="replace")[:cap - len(out)]
+    return out
+
+
+def _repro_lines(wt) -> set:
+    """Lines the runner's repro commit added (stripped), to tell the repro test from older tests in its file."""
+    sha = runner.git(wt, "log", "--format=%H", "--grep=^test: reproduce", "-1").strip()
+    diff = runner.git(wt, "show", "--format=", sha).splitlines() if sha else []
+    return {l[1:].strip() for l in diff if l.startswith("+") and not l.startswith("+++") and l[1:].strip()}
+
+
+def _removes(wt, f, lines) -> bool:
+    """True if this task's diff of f removes or changes one of these lines.
+    shortcut: matches by text, so a repro line identical to an older line counts as repro (the safe side)."""
+    return any(l.startswith("-") and not l.startswith("---") and l[1:].strip() in lines
+               for l in runner.git(wt, "diff", "HEAD", "--", f).splitlines())
 
 
 def _check_files(check) -> set:

@@ -419,3 +419,73 @@ def test_only_old_failures_are_excused():
     assert routed._excuse(1, one, {"t.py::test_old"}, {**task, "type": "debug-failure"})[0] == 1
     assert routed._excuse(1, "FAILED t.py::test_old - x\n2 failed in 0.1s\n", {"t.py::test_old"}, task)[0] == 1  # unread id
     assert routed._excuse(1, "\x1b[31mFAILED t.py::test_old\x1b[0m - x\n1 failed in 0.1s\n", {"t.py::test_old"}, task)[0] == 0
+
+
+OLD_TEST = "from calc import add\n\n\ndef test_old():\n    assert add(2, 2) == 0\n"
+
+
+def repro_appends(worker, tasks):
+    """fake(), but the repro step adds its test to an existing test file, as real agents often do."""
+    run = fake(worker, tasks)
+
+    def wrapped(wt, prompt, **kw):
+        if "regression test" in prompt:
+            p = Path(wt) / "tests" / "test_add.py"
+            p.write_text(p.read_text() + "\n\ndef test_add():\n    assert add(2, 3) == 5\n")
+            return {"out": {"status": "reproduced", "test_args": "tests/test_add.py::test_add"}, "text": "", "cost": 0.0}
+        return run(wt, prompt, **kw)
+    wrapped.seen = run.seen
+    return wrapped
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_older_tests_in_the_repro_file_may_change_only_when_the_task_lists_it(repo, listed):
+    # SWE-bench Pro ansible 0fd8871 / qutebrowser fd6790f: the ticket changes a contract, so an older test in the
+    # file the repro test went into must change; with that file locked, 8 of 8 tries were rejected and no re-split
+    write(repo, "tests/test_add.py", OLD_TEST)
+    git(repo, "add", "-A"); git(repo, "commit", "-qm", "old test")
+    task = {**TASK, "files": ["calc.py", "tests/test_add.py"] if listed else ["calc.py"]}
+
+    def worker(model, wt):
+        write(wt, "calc.py", GOOD)
+        body = (wt / "tests" / "test_add.py").read_text()
+        write(wt, "tests/test_add.py", body.replace("add(2, 2) == 0", "add(2, 2) == 4"))
+        return {"out": {"status": "done"}}
+    c = ctx(repo, repro_appends(worker, [task]))
+    state = run_bug(c).state
+    results = [e["result"] for e in log(repo)]
+    if listed:
+        assert state == S.GATE_B_EVAL and results == ["pass"]
+        assert "tests/test_add.py" in c.adapters["jira"].posts[-1][2]  # flagged for a human
+    else:
+        assert results[:3] == ["scope", "scope", "scope_repeat"]
+
+
+def test_the_repro_test_stays_locked_even_when_listed(repo):
+    write(repo, "tests/test_add.py", OLD_TEST)
+    git(repo, "add", "-A"); git(repo, "commit", "-qm", "old test")
+    task = {**TASK, "files": ["calc.py", "tests/test_add.py"]}
+    calls = []
+
+    def worker(model, wt):
+        calls.append(model)
+        write(wt, "calc.py", GOOD)
+        body = (wt / "tests" / "test_add.py").read_text().replace("add(2, 2) == 0", "add(2, 2) == 4")
+        write(wt, "tests/test_add.py", body.replace("add(2, 3) == 5", "True") if len(calls) == 1 else body)
+        return {"out": {"status": "done"}}
+    assert run_bug(ctx(repo, repro_appends(worker, [task]))).state == S.GATE_B_EVAL
+    assert [e["result"] for e in log(repo)] == ["scope", "pass"]
+
+
+def test_reviewer_sees_the_changed_app_files_in_full(repo):
+    seen = []
+
+    def review(goal, files, diff, tail):
+        seen.append(diff)
+        return True, [], 0.0
+
+    def worker(model, wt):
+        write(wt, "calc.py", GOOD)
+        return {"out": {"status": "done"}}
+    assert run_bug(ctx(repo, fake(worker), review=review)).state == S.GATE_B_EVAL
+    assert "FULL FILE AFTER THE CHANGE: calc.py\n" + GOOD in seen[0]
