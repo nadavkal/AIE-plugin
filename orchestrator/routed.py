@@ -62,9 +62,6 @@ states (a string, format, field, return value) that this diff's code or tests us
 values are what callers and acceptance tests will observe: a test that expects a different value than the ticket
 states is a FAIL even when it passes and even when a library explains the difference (e.g. the ticket says None,
 the test expects ''); the code must change so the observed value is the ticket's.
-If a NOTE says the ORIGINAL version of an existing test fails on this change, PASS only if you can quote the ticket line
-that asks for that exact break (a name removed, a return or message changed). A ticket that names a new function, field or
-format is not asking to remove the old one. Put the quote in reasons; with no such line, FAIL and say what to keep.
 Reply with JSON only: {"verdict": "PASS" or "FAIL", "reasons": ["..."]}"""
 
 

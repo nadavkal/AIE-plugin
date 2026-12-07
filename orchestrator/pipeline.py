@@ -32,6 +32,9 @@ class Ctx:
     routed: bool = False  # True = atomic tasks on the model ladder; default one Sonnet coder (pair3: 17 vs 14 of 24, cheaper)
     review: Callable = field(default=lambda *a: routed_mod.default_review(*a))  # -> (ok, reasons, cost)
     plan_review: bool = False  # structured plan checked by a fresh reviewer before any code (one revision)
+    # Rename-without-alias hard reject + reviewer must quote the ticket for a broken original test. Off: fresh50c
+    # resolved 24 vs fresh50's 26 (bar was >= 25) and likely lost a correct fix (openlibrary 8a5a63a).
+    old_test_rules: bool = False
     plan_questions: bool = True  # the planner may send one bounded batch of questions about forks the ticket leaves open
     planner: str = runner.MODEL
     plan_reviewer: str = "sonnet"

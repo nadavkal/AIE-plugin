@@ -58,3 +58,35 @@ None is a build fault. The only one the pipeline could catch is the test edit. 6
 ### Original-tests check (2026-12-07)
 
 Single build: when the change edits existing test files, their ORIGINAL versions are run on the new code (`build._old_tests_break`); a file that now fails and passed before is named to the Opus reviewer, which is told to FAIL unless the ticket requires the break. A note, not a hard reject: on f0341c0 the gold fix also breaks one original file (`test_add_book.py`; the ticket removes the override). Replayed on the live diff, the check flagged both files (`test_utils.py`, the real miss, and `test_add_book.py`). Live re-run of f0341c0 with it: built, still not resolved, the same rename with no alias ($0.64, 18.6m). The reviewer was told and passed it anyway, most likely because the ticket names the new function. The check works; the reviewer's call is the weak point.
+
+## fresh50 baseline and fresh50c combined run (2026-12-07)
+Same 50 never-run SWE-bench Pro Python tasks (17 ansible, 17 openlibrary, 16 qutebrowser), single Sonnet build.
+
+| run | code | resolved | built, not resolved | build rejected | gate-stopped | timeout | cost |
+|---|---|---|---|---|---|---|---|
+| fresh50 | b7528dd (22 rows say feb9a80, docs only) | 26 | 11 | 10 | 2 | 1 | $37.88 |
+| fresh50c | cc05349 | 24 | 10 | 14 | 2 | 0 | $39.93 |
+
+fresh50c turned on at once: plan-time questions, the rename-without-alias hard reject, the rule that the reviewer must
+quote the ticket for a broken original test, and the Gate B shadow log.
+
+- Build bar (fresh50c >= fresh50 - 1 = 25): missed, 24. Per the pre-registration the hard reject and the quote rule
+  go off by default (`Ctx.old_test_rules`). 8 tasks flipped (5 down, 3 up): within run-to-run noise, and since the
+  plan and review prompts changed on all 50, no single loss can be cleared of the new rules.
+- openlibrary 8a5a63a, resolved in fresh50, was rejected in fresh50c for keeping `OlBlockingScheduler` as an alias
+  and an old test on it. Gold and the fresh50 diff both drop the name and edit the test. Likely a correct fix lost
+  to the push to keep old names.
+- How often the hard reject fired is unknown: a first-attempt reject goes into the repair prompt and is not in the row
+  (only the final Jira post is). So the bar's second clause (every such reject read and right) cannot be checked.
+- Plan questions: 4 of 50 tickets (8%), at most 2 questions each. Ask-rate half of the bar met. Counting Gate A
+  questions too, 11 of 50 tickets got some question. The oracle half runs in another session at cc05349.
+- Gate B shadow: resolved 23 auto_ship / 1 needs_human; not resolved 8 auto_ship / 2 needs_human. As in the offline
+  replay, it measures blast radius, not correctness.
+
+fresh50 misses, traced: 7 spec gaps (hidden test needs a detail the ticket never gives), 1 self-contradicting ticket,
+1 unasked behaviour change, 2 public names removed (one shipped: openlibrary 757fcf4), 3 agent misses, 3 reviewer
+too strict (new-test thoroughness, a trailing space in generated docs, a type-ignore), 2 harness faults (the agent
+could not `git rm` a file run-tests had staged; a locked repro read a key that does not exist), 2 rejects with no
+recoverable cause, 2 gate stops, 1 timeout. Fixed after fresh50c, not yet measured: `git rm -f` (534d8c5), a
+reviewed build may correct a wrong repro check that still fails on the unfixed code (33b01bb), the reviewer is strict
+on behaviour not polish, and rejected builds are kept and graded (7ad3f6e).

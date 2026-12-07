@@ -65,6 +65,11 @@ Read .sdlc/{key}/intent.md{extra}, the plan in .sdlc/{key}/plan.json, and the co
 - Do the checks prove the ticket's behaviour?
 Reply with JSON only: {{"verdict": "PASS" or "REVISE", "issues": ["<what is wrong, and the fix>"]}}"""
 
+QUOTE_RULE = """PASS only if you can quote the ticket line that asks for that exact break (a name removed, a return or message
+changed). A ticket that names a new function, field or format is not asking to remove the old one. Put the quote in
+reasons; with no such line, FAIL and say what to keep.
+"""
+
 BUILD = """You are building ticket {key}. Read .sdlc/{key}/intent.md and the plan in .sdlc/{key}/plan.md.
 Implement the fix. Rules:
 {repro_rule}- The only shell commands you may run are {run} <test args> and ./.sdlc/rm <file> (deletes a file). Run the nearby existing tests (and the repro test, if there is one).
@@ -351,7 +356,7 @@ def build(c, t):
             note = (f"NOTE: this change edits or removes lines of existing tests in: {', '.join(edited)}. "
                     "Check each such edit against the ticket.\n\n") if edited else ""
             broken = _old_tests_break(c, wt, [f for f in edited if f not in repro_edit], files)  # the repro is ours, not an old test
-            gone = _removed_and_used(c, t, wt, files, broken)
+            gone = _removed_and_used(c, t, wt, files, broken) if c.old_test_rules else []
             if gone:  # deterministic: a rename with no alias that existing tests still import (pair3 f0341c0)
                 problems.append(f"the change removes {', '.join(gone)}, which the original version of an existing test still "
                                 "uses and the ticket never names; keep the old name (an alias is enough) and keep the test")
@@ -360,7 +365,8 @@ def build(c, t):
                 note += (f"NOTE: the ORIGINAL (unedited) version of {', '.join(f for f, _ in broken)} fails on this change and passed "
                          "before it. The change breaks behaviour those tests rely on (a removed or renamed name, a "
                          "changed return or message). FAIL unless the ticket explicitly requires breaking it; keeping "
-                         "the old name as an alias or the old behaviour alongside the new one is the usual fix.\n\n")
+                         "the old name as an alias or the old behaviour alongside the new one is the usual fix.\n"
+                         + (QUOTE_RULE if c.old_test_rules else "") + "\n")
             if repro_edit:
                 note += (f"NOTE: the change edits the committed repro test in {', '.join(repro_edit)} (it still fails on the "
                          "unfixed code). PASS only if the original check asks for something the ticket does not (quote the "

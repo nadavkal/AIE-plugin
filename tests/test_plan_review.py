@@ -237,7 +237,7 @@ def test_rename_without_alias_that_old_tests_use_is_rejected(repo):
     import subprocess
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "rename base"], cwd=repo, check=True)
     run = _builder("def add():\n    return 1\n", "from helpers import add\n\n\ndef test_it():\n    assert add() == 1\n")
-    c = ctx(repo, run, review=lambda *a: (True, [], 0.0), single_review=True)
+    c = ctx(repo, run, review=lambda *a: (True, [], 0.0), single_review=True, old_test_rules=True)
     pipeline.ticket_ready(c, "B-1")
     assert build.drive(c, "B-1").state == S.BUILDING
     assert "removes add_old" in c.adapters["jira"].posts[-1][2]

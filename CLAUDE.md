@@ -59,3 +59,5 @@ Bars:
 - Keep the build changes if `fresh50c` resolves at least `fresh50` − 1 (n=50: ±2 is noise) and every reject caused by the hard check or the quote rule is read and is right (no correct fix lost).
 - Plan questions stay on only if at most 20% of tickets get any (and ≤3 each), and the oracle re-run resolves at least 1/3 more of the asked tickets than `fresh50c` did. Otherwise off by default.
 - Gate B shadow is a log, no bar; it moves toward acting only after real tickets.
+
+Result (2026-12-07): fresh50 26/50, fresh50c 24/50. Build bar missed: the rename hard reject and the quote rule are off (`Ctx.old_test_rules`); openlibrary 8a5a63a likely lost a correct fix to them. Plan questions on 4/50 tickets (8%), ≤2 each; their oracle half runs in another session at cc05349. Three fixes from the miss trace (534d8c5, 33b01bb, 7ad3f6e) are in, not yet measured. Details: `docs/results.md`.
