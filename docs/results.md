@@ -90,3 +90,13 @@ could not `git rm` a file run-tests had staged; a locked repro read a key that d
 recoverable cause, 2 gate stops, 1 timeout. Fixed after fresh50c, not yet measured: `git rm -f` (534d8c5), a
 reviewed build may correct a wrong repro check that still fails on the unfixed code (33b01bb), the reviewer is strict
 on behaviour not polish, and rejected builds are kept and graded (7ad3f6e).
+
+Oracle re-run (2026-12-07, cc05349, `single-sonnet`, `AIE_ORACLE=1`: the mock reporter knows the gold fix; results in
+`runs-oracle-s0.jsonl`): the 4 tickets that asked plan questions in fresh50c (ansible be59caa; qutebrowser 3e21c82,
+fcfa069, deeb15d). 1 of 4 resolved (be59caa), the same as fresh50c; the other 3 built and failed hidden tests again.
+Questions are not stable run to run: this time only fcfa069 (1) and deeb15d (2) asked. Where they asked, the answers
+settled forks the hidden tests do not check (fcfa069: where the schema version constant lives; the misses are range
+checks on `UserVersion`; deeb15d: port as a segment and the default segments; the misses are encoded `%3A`
+handling). Bars: asked on 8% of tickets, at most 2 each (met); the oracle resolved no more of the asked tickets
+than fresh50c, below the +1/3 bar. Plan questions go off by default. n=4: weak evidence either way, but even
+perfect answers did not help because the planner asked about the wrong forks.
