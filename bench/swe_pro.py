@@ -97,7 +97,8 @@ def select(rows, n=12, seed=7):
         by.setdefault(r["repo"], []).append(r)
     for repo in sorted(by):
         rng.shuffle(by[repo])
-    order = [by[repo][i] for i in range(n // len(by) + 1) for repo in sorted(by)][:n]
+    top = max(map(len, by.values()))  # a repo that runs out drops out; earlier picks keep their order
+    order = [by[repo][i] for i in range(top) for repo in sorted(by) if i < len(by[repo])][:n]
     print(f"python {len(py)}, dropped for protected paths {len(py) - len(ok)}, candidates {len(order)}")
     return order
 
