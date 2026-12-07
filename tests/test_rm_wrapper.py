@@ -16,6 +16,10 @@ def test_rm_deletes_tracked_files_inside_the_worktree_only(tmp_path):
     assert rm("a.py") == 0 and not (wt / "a.py").exists()
     assert rm("../../outside.txt") != 0 and (tmp_path / "outside.txt").exists()
     assert rm(".sdlc/run-tests") != 0 and (wt / ".sdlc" / "run-tests").exists()
+    (wt / "dbg.py").write_text("1\n")  # a file the agent made, staged by run-tests' `git add -A`, then edited
+    subprocess.run(["git", "add", "-A"], cwd=wt, check=True)
+    (wt / "dbg.py").write_text("")
+    assert rm("dbg.py") == 0 and not (wt / "dbg.py").exists()
     assert runner.changed(wt) == ["a.py"]
     runner.remove_worktree(repo, "RM-1")
 

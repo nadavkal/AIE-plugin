@@ -16,6 +16,7 @@ Candidates: a seeded pick written to bench/data/swe_pro_candidates.json by `sele
 """
 import ast
 import json
+import os
 import random
 import re
 import shutil
@@ -73,9 +74,12 @@ def workspace(row, patch: str, root: Path) -> Path:
 def grade(row, patch: str) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         ws = workspace(row, patch, Path(tmp))
-        r = subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none",
-                            "-v", f"{ws}:/workspace", "--entrypoint", "/bin/bash", image(row), "-c", "bash /workspace/entryscript.sh"],
-                           capture_output=True, text=True, timeout=TEST_TIMEOUT)
+        try:
+            r = subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none",
+                                "-v", f"{ws}:/workspace", "--entrypoint", "/bin/bash", image(row), "-c", "bash /workspace/entryscript.sh"],
+                               capture_output=True, text=True, timeout=TEST_TIMEOUT)
+        except subprocess.TimeoutExpired:  # a hung test run: not resolved (a baseline check then skips the task)
+            return {"resolved": False, "error": f"grade timed out after {TEST_TIMEOUT}s"}
         out = ws / "output.json"
         if not out.exists():
             return {"resolved": False, "error": (r.stdout + r.stderr)[-500:]}
@@ -96,7 +100,8 @@ def select(rows, n=12, seed=7):
         by.setdefault(r["repo"], []).append(r)
     for repo in sorted(by):
         rng.shuffle(by[repo])
-    order = [by[repo][i] for i in range(n // len(by) + 1) for repo in sorted(by)][:n]
+    top = max(map(len, by.values()))  # a repo that runs out drops out; earlier picks keep their order
+    order = [by[repo][i] for i in range(top) for repo in sorted(by) if i < len(by[repo])][:n]
     print(f"python {len(py)}, dropped for protected paths {len(py) - len(ok)}, candidates {len(order)}")
     return order
 
@@ -162,7 +167,7 @@ git add -A -- . >/dev/null 2>&1
 git diff --cached --binary {root} > .sdlc/agent.diff
 o=.sdlc/test-out
 docker run --rm --platform linux/amd64 --network none -v "$PWD/.sdlc:/workspace:ro" --entrypoint /bin/bash {image} \\
-  -c '. /workspace/env.sh; cd /app && git reset -q --hard {base} && git clean -qfd && git apply /workspace/agent.diff \\
+  -c '. /workspace/env.sh; cd /app && git reset -q --hard {base} && git clean -qfd && {{ [ ! -s /workspace/agent.diff ] || git apply /workspace/agent.diff; }} \\
       && rm -rf .git && bash /workspace/run_script.sh "$@"' _ "$@" > $o 2>&1
 rc=$?
 cat $o
@@ -200,7 +205,15 @@ def ticket(row) -> dict:
     return {"summary": row["problem_statement"].strip().splitlines()[0][:120], "description": text, "type": kind}
 
 
-def run_one(row, cap_s=3600) -> dict:
+ARMS = {  # pipeline variants for paired runs on the same tasks (AIE_ARMS=routed,routed+plan,...)
+    "routed": {"routed": True},
+    "routed+plan": {"plan_review": True},
+    "single+plan": {"plan_review": True, "routed": False, "coder": "haiku", "single_review": True},
+    "single-sonnet": {"routed": False, "coder": "sonnet", "single_review": True},  # pair3: no plan review (off by default)
+}
+
+
+def run_one(row, cap_s=3600, arm="routed") -> dict:
     import signal
     import time
     sys.path.insert(0, str(HERE.parent))
@@ -232,7 +245,7 @@ def run_one(row, cap_s=3600) -> dict:
         envs = [line.strip().replace("ENV", "export", 1) for kind in ("base_dockerfile", "instance_dockerfile")
                 for line in fetch(f"dockerfiles/{kind}/{iid}/Dockerfile").splitlines() if line.strip().startswith("ENV")]
         tk = ticket(row)
-        c = pipeline.Ctx(Store(), mock_adapters({key: tk}), repo, scan, test_cmd=f"sh {tools / 'run.sh'}", budget_usd=2.0)
+        c = pipeline.Ctx(Store(), mock_adapters({key: tk}), repo, scan, test_cmd=f"sh {tools / 'run.sh'}", budget_usd=2.0, **ARMS[arm])
         signal.signal(signal.SIGALRM, timeout)
         signal.alarm(cap_s)
         state, err = None, ""
@@ -240,7 +253,12 @@ def run_one(row, cap_s=3600) -> dict:
             t = pipeline.ticket_ready(c, key)
             for _ in range(6):
                 if t.state == S.WAITING_FOR_HUMAN:
-                    t, hc = answer(c, t, tk["description"])
+                    # AIE_ORACLE=1: the mock reporter also knows the reference fix (what they wanted), as a real
+                    # reporter would; it answers only what is asked. Off: it knows only the ticket text.
+                    known = tk["description"] + (("\n\nWHAT YOU ACTUALLY WANT (the fix you would accept; answer from it, "
+                                                  "in plain words, never quote code):\n" + row["patch"][:20000])
+                                                 if os.environ.get("AIE_ORACLE") else "")
+                    t, hc = answer(c, t, known)
                     judge_cost[0] += hc
                 wt = runner.create_worktree(repo, key, c.test_cmd)
                 (wt / ".sdlc" / "env.sh").write_text("\n".join(envs) + "\n")
@@ -248,17 +266,25 @@ def run_one(row, cap_s=3600) -> dict:
                 if t.state == S.READY_FOR_PLAN and (repo / ".sdlc" / key / "plan.md").exists():
                     t = build.plan_accepted(c, key)  # bench stands in for the engineer who accepts feature plans
                 t = build.drive(c, key)
-                if t.state in (S.GATE_B_EVAL, S.NEEDS_CLARIFICATION) or (t.state == S.BUILDING and "Build rejected" in c.adapters["jira"].posts[-1][2]):
+                if t.state in (S.GATE_B_EVAL, S.NEEDS_CLARIFICATION) or (t.state == S.BUILDING and c.adapters["jira"].posts[-1][2].startswith(("Build rejected", "Build stopped"))):
                     break
             state = t.state.value
         except TimeoutError:
             state, err = "TIMEOUT", f"cap {cap_s}s"
         finally:
             signal.alarm(0)
-        res = {"instance_id": iid, "type": tk["type"], "state": state, "err": err, "minutes": round((time.time() - t0) / 60, 1),
+        res = {"instance_id": iid, "arm": arm, "commit": subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=HERE,
+               capture_output=True, text=True).stdout.strip(), "type": tk["type"], "state": state, "err": err, "minutes": round((time.time() - t0) / 60, 1),
                "agent_usd": round(sum(c.costs), 3), "judge_usd": round(judge_cost[0], 3)}
+        pr = repo / ".sdlc" / key / "plan_review.jsonl"
+        res["plan_review"] = [json.loads(l) for l in pr.read_text().splitlines()] if pr.exists() else []
         posts = c.adapters["jira"].posts
         res["last_jira"] = posts[-1][2][:2000] if posts else ""  # why a build was rejected or stopped
+        for name in ("gate_b", "plan_questions"):
+            p = repo / ".sdlc" / key / f"{name}.json"
+            res[name] = json.loads(p.read_text()) if p.exists() else None
+        cl = repo / ".sdlc" / key / "clarifications.md"
+        res["clarifications"] = cl.read_text()[:4000] if cl.exists() else ""
         log = repo / ".sdlc" / key / "routing.jsonl"
         res["routing"] = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
         if state == "GATE_B_EVAL":
@@ -268,6 +294,14 @@ def run_one(row, cap_s=3600) -> dict:
             (CACHE / "patches").mkdir(exist_ok=True)  # kept so a hidden-test miss can be diagnosed
             res["patch"] = str(CACHE / "patches" / f"{iid}-{int(t0)}.diff")
             Path(res["patch"]).write_text(patch)
+        rej = repo / ".sdlc" / key / "rejected.json"
+        if state == "BUILDING" and rej.exists():  # grade the rejected change too: a too-strict reject would have resolved
+            patch = subprocess.run(["git", "diff", "--binary", rootc, json.loads(rej.read_text())["sha"]], cwd=repo,
+                                   capture_output=True, text=True).stdout
+            (CACHE / "patches").mkdir(exist_ok=True)
+            res["rejected_patch"] = str(CACHE / "patches" / f"{iid}-{int(t0)}-rejected.diff")
+            Path(res["rejected_patch"]).write_text(patch)
+            res["rejected_grade"] = grade(row, patch)
         runner.remove_worktree(repo, key)
     res["bucket"] = (("resolved" if res["grade"]["resolved"] else "built, not resolved") if "grade" in res else
                      {"WAITING_FOR_HUMAN": "gate-stopped", "NEEDS_CLARIFICATION": "gate-stopped",
@@ -286,7 +320,10 @@ def fresh(n, pool=60, shard="0/1", tag=""):
     if len(json.loads(CANDIDATES.read_text())) < pool:
         CANDIDATES.write_text(json.dumps([r["instance_id"] for r in select(load_rows(), pool)], indent=1))
     out = CACHE / (f"runs-{tag}-s{k}.jsonl" if tag else "runs.jsonl")
-    done = {json.loads(l)["instance_id"] for l in out.read_text().splitlines()} if out.exists() else set()
+    arms = os.environ.get("AIE_ARMS", "routed").split(",")  # each task runs every arm, so the arms are paired
+    rows_done = [json.loads(l) for l in out.read_text().splitlines()] if out.exists() else []
+    pairs = {(r["instance_id"], r.get("arm", "routed")) for r in rows_done}
+    done = {i for i, _ in pairs if all((i, a) in pairs for a in arms)}
     skip = CACHE / f"{tag}-skip.json"  # ids to leave out of a tagged sample, e.g. ones the pipeline was tuned on
     done |= set(json.loads(skip.read_text())) if tag and skip.exists() else set()
     ran = 0
@@ -301,12 +338,15 @@ def fresh(n, pool=60, shard="0/1", tag=""):
         try:
             if not check_clean(row):
                 continue
-            res = run_one(row)
-            with open(out, "a") as f:
-                f.write(json.dumps(res) + "\n")
+            for arm in arms:
+                if (row["instance_id"], arm) in pairs:
+                    continue
+                res = run_one(row, arm=arm)
+                with open(out, "a") as f:
+                    f.write(json.dumps(res) + "\n")
+                print(f"{arm:12} {res['bucket']:22} {res['instance_id'][9:70]} {res['minutes']}m agent ${res['agent_usd']} "
+                      f"judge ${res['judge_usd']}", flush=True)
             ran += 1
-            print(f"{res['bucket']:22} {res['instance_id'][9:70]} {res['minutes']}m agent ${res['agent_usd']} judge ${res['judge_usd']}",
-                  flush=True)
         finally:  # containers left by a killed grade or run-tests, then the image
             ids = subprocess.run(["docker", "ps", "-aq", "--filter", f"ancestor={image(row)}"], capture_output=True, text=True).stdout.split()
             if ids:

@@ -16,6 +16,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 MODEL = "sonnet"
 RUN_TESTS = "./.sdlc/run-tests"
 RM = "./.sdlc/rm"  # the agent's only way to delete a file: git rm, so tracked files inside the worktree only
+LIMIT = re.compile(r"usage limit|rate limit|limit reached|429", re.I)
 TEST_TIMEOUT = 900  # runner-side test runs (repro, checks, verify)
 
 
@@ -61,7 +62,7 @@ def write_wrapper(wt, test_cmd):
     wrapper.write_text(f'#!/bin/sh\nexec env -i PATH="$PATH" HOME="$HOME" PYTHONDONTWRITEBYTECODE=1 {test_cmd} "$@"\n')
     wrapper.chmod(0o755)
     rm = Path(wt, ".sdlc", "rm")
-    rm.write_text('#!/bin/sh\nexec git rm -q -- "$@"\n')  # no -r: files only
+    rm.write_text('#!/bin/sh\nexec git rm -qf -- "$@"\n')  # no -r: files only
     rm.chmod(0o755)
 
 
@@ -93,6 +94,10 @@ def commit(wt, message) -> str:
 GATEWAY_FAIL = re.compile(r"model_not_found|unrecognized_model|unknown model|ECONNREFUSED|API Error:?\s*(401|403|404)\b", re.I)
 
 
+class UsageLimit(RuntimeError):
+    """The Claude account hit a usage or rate limit."""
+
+
 def run_agent(wt, prompt, *, tools, model=MODEL, budget_usd=2.0, timeout=1800, max_turns=40, on_start=None) -> dict:
     """One headless Claude Code run in the worktree, on a Claude model or (name "gw:<id>") a 9Router model.
     Returns {"out": final JSON or None, "text", "cost": USD or None, "routing_fail": bool, "model"}."""
@@ -100,8 +105,10 @@ def run_agent(wt, prompt, *, tools, model=MODEL, budget_usd=2.0, timeout=1800, m
     m = models.resolve(model)
     allowed = [t for t in tools if t != "Bash"] + ([f"Bash({RUN_TESTS}:*)", f"Bash({RM}:*)"] if "Bash" in tools else [])
     cmd = ["claude", "-p", "--model", m["model"], "--output-format", "json", "--plugin-dir", str(PLUGIN_ROOT),
-           "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--max-turns", str(max_turns),
+           "--setting-sources", "", "--strict-mcp-config", "--max-turns", str(max_turns),
            "--permission-mode", "acceptEdits", "--tools", *tools, "--allowedTools", *allowed]
+    if not os.environ.get("AIE_KEEP_SESSIONS"):  # debug: keep the agent's transcript in ~/.claude/projects
+        cmd.append("--no-session-persistence")
     key = None
     if m["backend"] == "gateway":
         key = models.gateway_key()
@@ -130,8 +137,12 @@ def run_agent(wt, prompt, *, tools, model=MODEL, budget_usd=2.0, timeout=1800, m
         res = json.loads(stdout)
     except json.JSONDecodeError:
         text = redact((stdout + stderr)[-500:])
+        if m["backend"] == "claude" and LIMIT.search(text):
+            raise UsageLimit(text[:300])
         return {**base, "text": f"exit {p.returncode}: {text}", "routing_fail": bool(GATEWAY_FAIL.search(text))}
     text = redact(res.get("result") or "")
+    if res.get("is_error") and m["backend"] == "claude" and (res.get("api_error_status") == 429 or LIMIT.search(text)):
+        raise UsageLimit(text[:300])  # every later run would fail the same way: stop instead of logging rejects
     if res.get("is_error") and (res.get("api_error_status") in (401, 403, 404) or GATEWAY_FAIL.search(text)):
         return {**base, "text": text, "routing_fail": True}
     if not text:  # e.g. a max-turns stop: claude -p sends no result text, only the reason

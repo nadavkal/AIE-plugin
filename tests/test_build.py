@@ -56,7 +56,7 @@ CLEAR = lambda text, scale: ({"clear": True, "missing": [], "questions": []}, 0.
 
 def ctx(repo, fake, db="s.db"):
     return pipeline.Ctx(Store(repo.parent / db), mock_adapters(ISSUES), repo, CLEAR, agent=fake,
-                        test_cmd=f"{sys.executable} -m pytest -q -p no:cacheprovider", routed=False)
+                        test_cmd=f"{sys.executable} -m pytest -q -p no:cacheprovider", routed=False, single_review=False)
 
 
 def git(repo, *a):
@@ -111,6 +111,8 @@ def test_bad_builds_are_rejected_and_discarded(repo, fix, why):
     assert t.state == S.BUILDING and why in c.adapters["jira"].posts[-1][2]
     assert runner.changed(runner.worktree_path(repo, "B-1")) == []
     assert len(git(repo, "log", "--format=%s", f"main..{runner.branch('B-1')}").splitlines()) == 1  # repro only
+    sha = json.loads((repo / ".sdlc" / "B-1" / "rejected.json").read_text())["sha"]  # the reject is kept for grading
+    assert set(git(repo, "show", "--name-only", "--format=", sha).split()) == set(fix)
 
 
 def test_feature_plan_waits_for_acceptance(repo):

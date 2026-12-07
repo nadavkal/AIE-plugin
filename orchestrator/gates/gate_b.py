@@ -1,5 +1,28 @@
 """Gate B in-repo scout (spec section 5): auto-ship only if every rule passes."""
-from orchestrator.policy import DEFAULT_PROTECTED, MAX_FILES, is_protected
+import re
+
+from orchestrator.policy import DEFAULT_PROTECTED, MAX_FILES, is_protected, is_test
+
+DEF = re.compile(r"([-+])\s*(?:async\s+)?(?:def|class)\s+([A-Za-z]\w*)")
+ASSIGN = re.compile(r"\+([A-Za-z]\w*)\s*=")
+
+
+def removed_names(diff: str) -> list[str]:
+    """Public functions and classes a unified diff deletes from non-test Python files and does not define again
+    in the same file ("path: name"). A static stand-in for a breaking-API check: callers outside the diff may use them.
+    ponytail: text match on def/class lines; a name moved to another file counts as removed (a human looks)."""
+    out, f, gone, added = [], None, set(), set()
+    for line in diff.splitlines() + ["diff --git a/ b/"]:
+        if line.startswith("diff --git"):
+            out += [f"{f}: {n}" for n in sorted(gone - added)] if f else []
+            path = line.split(" b/")[-1]
+            f, gone, added = (path if path.endswith(".py") and not is_test(path) else None), set(), set()
+        elif f and not line.startswith(("---", "+++")):
+            if m := DEF.match(line):
+                (gone if m[1] == "-" else added).add(m[2])
+            elif m := ASSIGN.match(line):  # an alias (old = new) keeps the name
+                added.add(m[1])
+    return out
 
 
 def scout(changes, *, base_top_dirs, tests_passed, review_passed, breaking_contract=False,

@@ -29,8 +29,17 @@ class Ctx:
     test_cmd: str = "python3 -m pytest -q"  # what ./.sdlc/run-tests runs; a Docker command for third-party repos
     budget_usd: float = 2.0  # per agent run
     costs: list = field(default_factory=list)
-    routed: bool = True  # build as atomic tasks on the model ladder; False = one Sonnet agent does it all
+    routed: bool = False  # True = atomic tasks on the model ladder; default one Sonnet coder (pair3: 17 vs 14 of 24, cheaper)
     review: Callable = field(default=lambda *a: routed_mod.default_review(*a))  # -> (ok, reasons, cost)
+    plan_review: bool = False  # structured plan checked by a fresh reviewer before any code (one revision)
+    # Rename-without-alias hard reject + reviewer must quote the ticket for a broken original test. Off: fresh50c
+    # resolved 24 vs fresh50's 26 (bar was >= 25) and likely lost a correct fix (openlibrary 8a5a63a).
+    old_test_rules: bool = False
+    plan_questions: bool = False  # off: oracle re-run 2026-12-07 resolved 1 of 4 asked, same as without answers. The planner may send one bounded batch of questions about forks the ticket leaves open
+    planner: str = runner.MODEL
+    plan_reviewer: str = "sonnet"
+    coder: str = runner.MODEL  # the one agent of a non-routed build
+    single_review: bool = True  # non-routed build: review the whole change, one repair on a reject
 
     def __post_init__(self):
         self.adapters = {k: _Own(a, self.store) if hasattr(a, "post") and not isinstance(a, _Own) else a

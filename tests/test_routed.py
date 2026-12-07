@@ -15,7 +15,16 @@ TASK = {"id": "t1", "goal": "make add return the sum", "type": "edit-code", "tag
         "check": "tests/test_add.py"}
 
 
-DS = "gw:openrouter/deepseek/deepseek-v4.1-flash-1017"  # first rung of routing.json
+DS = "gw:openrouter/deepseek/deepseek-v4.1-flash-1017"  # a gateway first rung, so the gateway paths stay tested
+LADDER = {"gateway": "http://127.0.0.1:20128", "ladder": [DS, "haiku", "sonnet", "opus"], "disabled": [],
+          "claude_only_tags": ["security", "production", "money"], "reviewer": "opus",
+          "task_types": {"add-test": DS, "edit-code": DS, "doc-update": DS, "rename-refactor": DS,
+                         "new-module": "sonnet", "debug-failure": "sonnet"}}
+
+
+@pytest.fixture(autouse=True)
+def _ladder(monkeypatch):  # the tests pin their own ladder; the live routing.json may change
+    monkeypatch.setattr(models, "config", lambda: LADDER)
 
 def fake(worker, tasks=None):
     """Fake agent for every phase. worker(model, wt) does the task and returns its reply dict."""
@@ -40,7 +49,7 @@ def fake(worker, tasks=None):
 def ctx(repo, agent, review=None):
     ok = review or (lambda *a: (True, [], 0.0))
     return pipeline.Ctx(Store(repo.parent / "r.db"), mock_adapters(ISSUES), repo, CLEAR, agent=agent,
-                        test_cmd=f"{sys.executable} -m pytest -q -p no:cacheprovider", review=ok)
+                        test_cmd=f"{sys.executable} -m pytest -q -p no:cacheprovider", review=ok, routed=True)
 
 
 def write(wt, name, body):
@@ -489,3 +498,25 @@ def test_reviewer_sees_the_changed_app_files_in_full(repo):
         return {"out": {"status": "done"}}
     assert run_bug(ctx(repo, fake(worker), review=review)).state == S.GATE_B_EVAL
     assert "FULL FILE AFTER THE CHANGE: calc.py\n" + GOOD in seen[0]
+
+
+def test_unusable_split_gets_a_second_split(repo):
+    splits = []
+
+    def agent(wt, prompt, *, tools, model="sonnet", **kw):
+        wt = Path(wt)
+        if "regression test" in prompt:
+            (wt / "tests" / "test_add.py").write_text(REPRO_TEST)
+            return {"out": {"status": "reproduced", "test_args": "tests/test_add.py"}, "text": "", "cost": 0.0}
+        if "You are planning" in prompt:
+            return {"out": {"plan": "fix add"}, "text": "", "cost": 0.0}
+        if "smallest atomic tasks" in prompt:
+            splits.append(prompt)
+            bad = dict(TASK, check="tests/test_add.py -k 'hsv(1, 2)'")
+            return {"out": {"tasks": [bad if len(splits) == 1 else TASK]}, "text": "", "cost": 0.0}
+        write(wt, "calc.py", GOOD)
+        return {"out": {"status": "done"}, "text": "", "cost": 0.0}
+    c = ctx(repo, agent)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.GATE_B_EVAL
+    assert len(splits) == 2 and "hsv(1, 2)" in splits[1]

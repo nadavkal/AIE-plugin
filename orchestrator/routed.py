@@ -44,7 +44,10 @@ End your reply with JSON only: {{"status": "done"}} or {{"status": "blocked", "w
 
 REVIEW = """You review one atomic code change in an automated pipeline. Be strict.
 PASS only if the diff does exactly the goal, is correct in general (not just for the check's inputs),
-special-cases nothing to make a test pass, changes nothing unrelated, and leaves no debug code.
+special-cases nothing to make a test pass, changes no unrelated behaviour, and leaves no debug code.
+Be strict about behaviour, not polish. These alone are never a FAIL: how thorough or tidy the NEW tests are (coverage
+gaps, fixtures or data files not added, test style or hard-coded values in a test), whitespace or wording in comments
+and generated docs, lint or type-annotation points, naming, and style. List them in reasons and PASS.
 An existing test's expected behaviour may change only when the goal explicitly asks for that new behaviour;
 a test edited to fit the code is a FAIL.
 The goal is the planner's reading of the ticket and can be wrong. Before you FAIL a change for leaving out part of the
@@ -52,6 +55,8 @@ goal, check the changed files' full text (shown after the diff) that the part is
 must be unused); if it is not, the change was right to leave it out.
 Earlier tasks of the same build may already have done part of the goal; their changes are shown before the diff.
 Judge the goal against both together.
+If a KEEP list is given (existing behaviour the reviewed plan says must not change), a change that breaks an item on
+it is a FAIL, unless the ticket itself asks for that change.
 The ticket comes first, for reference only: judge the goal, not the whole ticket. But any exact value the ticket
 states (a string, format, field, return value) that this diff's code or tests use must match it. The ticket's
 values are what callers and acceptance tests will observe: a test that expects a different value than the ticket
@@ -99,15 +104,30 @@ def validate(tasks, repo) -> list[str]:
     return probs
 
 
+def ticket_context(repo, key) -> str:
+    """What every reviewer sees first: the ticket, and the reviewed plan's KEEP list when there is one."""
+    from orchestrator.build import keep_list
+    intent = Path(repo, ".sdlc", key, "intent.md")
+    keep = keep_list(repo, key)
+    return ((f"TICKET:\n{intent.read_text()[:6000]}\n\n" if intent.exists() else "")
+            + ("KEEP (existing behaviour the reviewed plan says must not change):\n" + "\n".join(f"- {k}" for k in keep)[:3000]
+               + "\n\n" if keep else ""))
+
+
+def diff_text(wt, files) -> str:
+    tracked = runner.git(wt, "diff", "--name-only", "HEAD").split()
+    return runner.git(wt, "diff", "HEAD") + "".join(
+        f"\n+++ new file {f}\n" + Path(wt, f).read_text(errors="replace") for f in files if f not in tracked)
+
+
 def build(c, t):
-    from orchestrator.build import _prepare, _repro_files, _sync_back  # shared helpers
+    from orchestrator.build import SPEND_CAP, _prepare, _repro_files, _sync_back, over_cap  # shared helpers
     wt = _prepare(c, t)
     start = runner.git(wt, "rev-parse", "HEAD").strip()
     log = Path(c.repo, ".sdlc", t.key, "routing.jsonl")
     repro_rec = json.loads(Path(c.repo, ".sdlc", t.key, "repro.json").read_text()) if t.scale == "bug" else None
     repro_args = shlex.join(repro_rec["cmd"][1:]) if repro_rec else ""
-    intent = Path(c.repo, ".sdlc", t.key, "intent.md")
-    ticket = f"TICKET:\n{intent.read_text()[:6000]}\n\n" if intent.exists() else ""
+    ticket = ticket_context(c.repo, t.key)
     note = (f"The committed repro test must pass once all tasks are done ({runner.RUN_TESTS} {repro_args}); "
             "never change it.\n") if repro_rec else ""
 
@@ -131,8 +151,16 @@ def build(c, t):
             return c.store.get(t.key)
         tasks = (res["out"] or {}).get("tasks")
         probs = validate(tasks, c.repo)
-        if probs:
-            return reject("task split unusable: " + "; ".join(probs))
+        if probs:  # one more split with the problems, as for a bad task; then reject
+            bad = "; ".join(probs)
+            shown = [x.get("check") for x in tasks if isinstance(x, dict)] if isinstance(tasks, list) else []
+            _log(log, {"task": "-", "type": "-", "model": "sonnet", "attempt": split_round, "cost": res["cost"]},
+                 "split_unusable", f"{bad} | checks: {shown}"[:500])
+            if split_round == 2:
+                return reject(f"task split unusable: {bad} (checks: {shown})"[:1500])
+            reason = (f"\n\nA previous split was unusable: {bad}. Each check is plain arguments to {runner.RUN_TESTS}: "
+                      f"file paths, test ids and -k/-m words, no shell characters ;&|`$<>(){{}}\\ (it was: {shown})")[:1500]
+            continue
         Path(c.repo, ".sdlc", t.key, "tasks.json").write_text(json.dumps(tasks, indent=2))
         repro_files = _repro_files(wt)
         repro_lines = _repro_lines(wt)
@@ -156,6 +184,8 @@ def build(c, t):
                 for attempt in (1, 2):
                     if cancelled():
                         return c.store.get(t.key)
+                    if over_cap(c, t.key):
+                        return reject(f"ticket spend cap ${SPEND_CAP} reached during task {task['id']}")
                     prompt = WORK.format(goal=task["goal"], files=", ".join(task["files"]), run=runner.RUN_TESTS,
                                          check=task["check"], prev=prev) + _broken_note(broken, task)
                     r = c.agent(wt, prompt, tools=TOOLS_WORK, model=model, budget_usd=c.budget_usd,
@@ -206,9 +236,7 @@ def build(c, t):
                         if rc != 0:
                             result, why = "check_fail", "the check failed:\n" + tail[-800:]
                         else:
-                            diff = runner.git(wt, "diff", "HEAD") + "".join(
-                                f"\n+++ new file {f}\n" + Path(wt, f).read_text(errors="replace") for f in files
-                                if f not in runner.git(wt, "diff", "--name-only", "HEAD").split())
+                            diff = diff_text(wt, files)
                             edited = _edited_tests(wt, files)
                             if edited:
                                 diff = (f"NOTE: this change edits or removes lines of existing tests in: {', '.join(edited)}. "
