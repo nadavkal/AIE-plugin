@@ -134,6 +134,41 @@ def test_single_build_may_not_change_the_repro_test(repo):
     assert "repro test changed" in c.adapters["jira"].posts[-1][2]
 
 
+def _repro_editor(test_after):
+    """The repro checks a wrong value (6); the builder fixes add and corrects the check to test_after."""
+    def run(wt, prompt, *, tools, model="sonnet", **kw):
+        wt, f = Path(wt), Path(wt) / "tests" / "test_add.py"
+        if "regression test" in prompt:
+            f.write_text(REPRO_TEST.replace("== 5", "in (6,)"))
+            return {"out": {"status": "reproduced", "test_args": "tests/test_add.py"}, "text": "", "cost": 0.0}
+        if "You are planning" in prompt:
+            return {"out": REC, "text": "", "cost": 0.0}
+        if "You check a plan" in prompt:
+            return {"out": {"verdict": "PASS", "issues": []}, "text": "", "cost": 0.0}
+        assert "may correct that check" in prompt
+        (wt / "calc.py").write_text(GOOD)
+        f.write_text(test_after)
+        return {"out": {"status": "done"}, "text": "", "cost": 0.0}
+    return run
+
+
+def test_reviewed_build_may_correct_a_wrong_repro_check(repo):
+    """fresh50 openlibrary 43f9e7e: the repro read a key that does not exist; the fix was right but could not pass it."""
+    seen = []
+    c = ctx(repo, _repro_editor(REPRO_TEST), review=lambda g, f, ctx_, tail: seen.append(ctx_) or (True, [], 0.0),
+            single_review=True)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.GATE_B_EVAL
+    assert "edits the committed repro test" in seen[-1] and "ORIGINAL" not in seen[-1]
+
+
+def test_repro_edit_that_passes_on_unfixed_code_is_rejected(repo):
+    c = ctx(repo, _repro_editor(REPRO_TEST.replace("== 5", "== add(2, 3)")), single_review=True)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.BUILDING
+    assert "repro test changed" in c.adapters["jira"].posts[-1][2]
+
+
 def test_usage_limit_stops_the_run(monkeypatch, tmp_path):
     import subprocess as sp
     import pytest

@@ -3,6 +3,7 @@
 GATE_A_EVAL (bug, no repro) --repro--> READY_FOR_PLAN --plan--> (bugs auto-accept) BUILDING --build--> GATE_B_EVAL
 The runner, not the agent, records the repro, verifies the fix and makes the commits.
 """
+from contextlib import contextmanager
 import json
 import shlex
 import shutil
@@ -294,8 +295,11 @@ def build(c, t):
     # Read the record from the orchestrator's copy, not the worktree the agent works in.
     repro_rec = json.loads(Path(c.repo, ".sdlc", t.key, "repro.json").read_text()) if t.scale == "bug" else None
     repro_args = repro_rec["cmd"][1:] if repro_rec else []
-    repro_rule = (f"- Do not modify the committed repro test; it must go from failing to passing. Command: "
-                  f"{runner.RUN_TESTS} {shlex.join(repro_args)}\n") if repro_rec else ""  # a story has no repro test
+    repro_rule = (f"- The committed repro test must go from failing to passing. Command: {runner.RUN_TESTS} {shlex.join(repro_args)}\n"
+                  + ("- Do not weaken the repro test. If it checks something the ticket does not ask for (a wrong name, key or "
+                     "value), you may correct that check only; it must still fail without your fix, and a reviewer checks "
+                     "the edit against the ticket.\n" if c.single_review else "- Do not modify the repro test.\n")
+                  ) if repro_rec else ""  # a story has no repro test
     base = BUILD.format(key=t.key, run=runner.RUN_TESTS, repro_rule=repro_rule)
     prompt, problems = base, []
     for attempt in (1, 2):
@@ -312,9 +316,15 @@ def build(c, t):
         out = res["out"] or {}
         files = runner.changed(wt)
         problems = [f"protected: {f}" for f in files if is_protected(f, load(c.repo)["protected"])]
+        repro_edit = []
         if repro_rec:  # as in routed: only the repro commit's own lines are locked; older tests in its file may change
             rlines = routed._repro_lines(wt)
-            problems += [f"repro test changed: {f}" for f in files if f in _repro_files(wt) and routed._removes(wt, f, rlines)]
+            repro_edit = [f for f in files if f in _repro_files(wt) and routed._removes(wt, f, rlines)]
+            # A reviewed build may correct a repro check the ticket never asked for (fresh50 openlibrary 43f9e7e: the
+            # repro read a key that does not exist, so the builder added it to the app). The edited test must still
+            # fail on the unfixed app code; the reviewer then judges the edit.
+            if repro_edit and not (c.single_review and _still_reproduces(c, t, wt, files, repro_rec["cmd"])):
+                problems += [f"repro test changed: {f}" for f in repro_edit]
         # A blocked reply with a change still goes through the checks and the review: the tests decide, not the
         # agent's own report (pair2: 7 of 10 single-build rejects were "blocked" with the fix in place).
         why = "" if out.get("status") == "done" else (out.get("why") or res["text"][-300:])
@@ -340,7 +350,7 @@ def build(c, t):
             edited = routed._edited_tests(wt, files)
             note = (f"NOTE: this change edits or removes lines of existing tests in: {', '.join(edited)}. "
                     "Check each such edit against the ticket.\n\n") if edited else ""
-            broken = _old_tests_break(c, wt, edited, files)
+            broken = _old_tests_break(c, wt, [f for f in edited if f not in repro_edit], files)  # the repro is ours, not an old test
             gone = _removed_and_used(c, t, wt, files, broken)
             if gone:  # deterministic: a rename with no alias that existing tests still import (pair3 f0341c0)
                 problems.append(f"the change removes {', '.join(gone)}, which the original version of an existing test still "
@@ -351,6 +361,10 @@ def build(c, t):
                          "before it. The change breaks behaviour those tests rely on (a removed or renamed name, a "
                          "changed return or message). FAIL unless the ticket explicitly requires breaking it; keeping "
                          "the old name as an alias or the old behaviour alongside the new one is the usual fix.\n\n")
+            if repro_edit:
+                note += (f"NOTE: the change edits the committed repro test in {', '.join(repro_edit)} (it still fails on the "
+                         "unfixed code). PASS only if the original check asks for something the ticket does not (quote the "
+                         "ticket line it contradicts or goes beyond) and the edited test still checks the reported bug.\n\n")
             if why:
                 note += f"NOTE: the builder replied blocked: {why[:600]}\nJudge the change itself.\n\n"
             ok, reasons, rc_cost = (True, [], 0.0) if gone else c.review(goal, files, routed.ticket_context(c.repo, t.key) + note
@@ -386,16 +400,35 @@ def _old_tests_break(c, wt, edited, files) -> list:
     alias and rewrote the old test's import to match; the hidden test kept the old import."""
     if not edited or all(is_test(f) for f in files):
         return []  # only test edits: the old tests run on unchanged code, nothing new can break
-    saved = {f: Path(wt, f).read_bytes() if Path(wt, f).exists() else None for f in edited}
-    runner.git(wt, "checkout", "HEAD", "--", *edited)
-    try:
+    with _at_head(wt, edited):
         return [(f, out) for f in edited if (out := _new_failures(c, wt, [f]))]
+
+
+@contextmanager
+def _at_head(wt, paths):
+    """Put these paths back as they are at HEAD (a new file is removed) for the duration, then restore the change."""
+    saved = {f: Path(wt, f).read_bytes() if Path(wt, f).exists() else None for f in paths}
+    tracked = set(runner.git(wt, "ls-tree", "-r", "--name-only", "HEAD", "--", *paths).split()) if paths else set()
+    try:
+        for f in paths:
+            if f in tracked:
+                runner.git(wt, "checkout", "HEAD", "--", f)
+            else:
+                Path(wt, f).unlink(missing_ok=True)
+        yield
     finally:
         for f, b in saved.items():
             if b is None:
                 Path(wt, f).unlink(missing_ok=True)
             else:
                 Path(wt, f).write_bytes(b)
+
+
+def _still_reproduces(c, t, wt, files, cmd) -> bool:
+    """The edited repro test, run on the unfixed app code (every non-test change undone), still fails."""
+    runner.write_wrapper(wt, c.test_cmd)
+    with _at_head(wt, [f for f in files if not (is_test(f) or f.endswith("conftest.py"))]):
+        return record(t.key, cmd, root=wt, name="repro_edit.json")["status"] == "failing"
 
 
 def _removed_and_used(c, t, wt, files, broken) -> list:
