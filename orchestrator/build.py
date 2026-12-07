@@ -52,8 +52,7 @@ Reply with JSON only: {{"verdict": "PASS" or "REVISE", "issues": ["<what is wron
 
 BUILD = """You are building ticket {key}. Read .sdlc/{key}/intent.md and the plan in .sdlc/{key}/plan.md.
 Implement the fix. Rules:
-- Do not modify the committed repro test; it must go from failing to passing. Command: {run} {repro_args}
-- The only shell commands you may run are {run} <test args> and ./.sdlc/rm <file> (deletes a file). Run the repro test and the nearby existing tests.
+{repro_rule}- The only shell commands you may run are {run} <test args> and ./.sdlc/rm <file> (deletes a file). Run the nearby existing tests (and the repro test, if there is one).
 - Do not touch .sdlc/ or protected paths.
 - When done, ask the verifier agent to check your change against the plan, and fix what it reports.
 End your reply with JSON only, one of:
@@ -235,7 +234,9 @@ def build(c, t):
     # Read the record from the orchestrator's copy, not the worktree the agent works in.
     repro_rec = json.loads(Path(c.repo, ".sdlc", t.key, "repro.json").read_text()) if t.scale == "bug" else None
     repro_args = repro_rec["cmd"][1:] if repro_rec else []
-    base = BUILD.format(key=t.key, run=runner.RUN_TESTS, repro_args=shlex.join(repro_args))
+    repro_rule = (f"- Do not modify the committed repro test; it must go from failing to passing. Command: "
+                  f"{runner.RUN_TESTS} {shlex.join(repro_args)}\n") if repro_rec else ""  # a story has no repro test
+    base = BUILD.format(key=t.key, run=runner.RUN_TESTS, repro_rule=repro_rule)
     prompt, problems = base, []
     for attempt in (1, 2):
         if over_cap(c, t.key):
@@ -254,8 +255,11 @@ def build(c, t):
         if repro_rec:  # as in routed: only the repro commit's own lines are locked; older tests in its file may change
             rlines = routed._repro_lines(wt)
             problems += [f"repro test changed: {f}" for f in files if f in _repro_files(wt) and routed._removes(wt, f, rlines)]
-        if out.get("status") != "done":
-            problems.append("agent: " + (out.get("why") or res["text"][-300:]))
+        # A blocked reply with a change still goes through the checks and the review: the tests decide, not the
+        # agent's own report (pair2: 7 of 10 single-build rejects were "blocked" with the fix in place).
+        why = "" if out.get("status") == "done" else (out.get("why") or res["text"][-300:])
+        if why and (not files or not c.single_review):
+            problems.append("agent: " + why)
         if not files:
             problems.append("no changes")
         elif repro_rec and all(is_test(f) or f.endswith("conftest.py") for f in files):
@@ -276,6 +280,8 @@ def build(c, t):
             edited = routed._edited_tests(wt, files)
             note = (f"NOTE: this change edits or removes lines of existing tests in: {', '.join(edited)}. "
                     "Check each such edit against the ticket.\n\n") if edited else ""
+            if why:
+                note += f"NOTE: the builder replied blocked: {why[:600]}\nJudge the change itself.\n\n"
             ok, reasons, rc_cost = c.review(goal, files, routed.ticket_context(c.repo, t.key) + note
                                             + routed.diff_text(wt, files) + routed._after(wt, files), tail)
             c.costs.append(rc_cost or 0.0)
@@ -283,10 +289,15 @@ def build(c, t):
                 problems.append("a reviewer rejected it: " + "; ".join(reasons))
         if not problems:
             break
-        runner.discard(wt)
         if not c.single_review:
             break
-        prompt = base + f"\n\nA previous attempt was rejected: {'; '.join(problems)[:1500]}"
+        # The repair works on the rejected change, unless it touched what it may not (then start clean).
+        if any(x.startswith(("protected:", "repro test changed")) for x in problems):
+            runner.discard(wt)
+            prompt = base + f"\n\nA previous attempt was rejected and undone: {'; '.join(problems)[:1500]}"
+        else:
+            prompt = base + ("\n\nYour previous change is still in the worktree and was rejected. Fix it: "
+                             f"{'; '.join(problems)[:1500]}")
     if problems:
         runner.discard(wt)
         c.adapters["jira"].post(t.key, "Build rejected: " + "; ".join(problems))

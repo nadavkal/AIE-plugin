@@ -144,3 +144,30 @@ def test_usage_limit_stops_the_run(monkeypatch, tmp_path):
     monkeypatch.setattr(sp, "Popen", lambda *a, **k: P())
     with pytest.raises(runner.UsageLimit):
         runner.run_agent(tmp_path, "x", tools=["Read"], model="haiku")
+
+
+def test_blocked_reply_with_a_passing_fix_goes_to_review(repo):
+    """The checks and the reviewer decide, not the builder's own 'blocked'."""
+    a = fake()
+    def run(wt, prompt, **kw):
+        r = a(wt, prompt, **kw)
+        return {**r, "out": {"status": "blocked", "why": "repro test not found"}} if r["out"].get("status") == "done" else r
+    seen = []
+    c = ctx(repo, run, review=lambda goal, files, diff, tail: seen.append(diff) or (True, [], 0.0), single_review=True)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.GATE_B_EVAL
+    assert "replied blocked: repro test not found" in seen[0]
+
+
+def test_repair_keeps_the_rejected_change(repo):
+    seen = []
+    a = fake(fixes=("def add(a, b):\n    return a + b  # v1\n",))
+    def run(wt, prompt, **kw):
+        if "still in the worktree" in prompt:
+            seen.append((Path(wt) / "calc.py").read_text())
+        return a(wt, prompt, **kw)
+    verdicts = [(False, ["needs a docstring"], 0.1), (True, [], 0.1)]
+    c = ctx(repo, run, review=lambda *x: verdicts.pop(0), single_review=True)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.GATE_B_EVAL
+    assert seen and "# v1" in seen[0]

@@ -163,7 +163,7 @@ git add -A -- . >/dev/null 2>&1
 git diff --cached --binary {root} > .sdlc/agent.diff
 o=.sdlc/test-out
 docker run --rm --platform linux/amd64 --network none -v "$PWD/.sdlc:/workspace:ro" --entrypoint /bin/bash {image} \\
-  -c '. /workspace/env.sh; cd /app && git reset -q --hard {base} && git clean -qfd && git apply /workspace/agent.diff \\
+  -c '. /workspace/env.sh; cd /app && git reset -q --hard {base} && git clean -qfd && {{ [ ! -s /workspace/agent.diff ] || git apply /workspace/agent.diff; }} \\
       && rm -rf .git && bash /workspace/run_script.sh "$@"' _ "$@" > $o 2>&1
 rc=$?
 cat $o
@@ -205,6 +205,7 @@ ARMS = {  # pipeline variants for paired runs on the same tasks (AIE_ARMS=routed
     "routed": {},
     "routed+plan": {"plan_review": True},
     "single+plan": {"plan_review": True, "routed": False, "coder": "haiku", "single_review": True},
+    "single-sonnet": {"routed": False, "coder": "sonnet", "single_review": True},  # pair3: no plan review (off by default)
 }
 
 

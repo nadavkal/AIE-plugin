@@ -105,8 +105,10 @@ def run_agent(wt, prompt, *, tools, model=MODEL, budget_usd=2.0, timeout=1800, m
     m = models.resolve(model)
     allowed = [t for t in tools if t != "Bash"] + ([f"Bash({RUN_TESTS}:*)", f"Bash({RM}:*)"] if "Bash" in tools else [])
     cmd = ["claude", "-p", "--model", m["model"], "--output-format", "json", "--plugin-dir", str(PLUGIN_ROOT),
-           "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--max-turns", str(max_turns),
+           "--setting-sources", "", "--strict-mcp-config", "--max-turns", str(max_turns),
            "--permission-mode", "acceptEdits", "--tools", *tools, "--allowedTools", *allowed]
+    if not os.environ.get("AIE_KEEP_SESSIONS"):  # debug: keep the agent's transcript in ~/.claude/projects
+        cmd.append("--no-session-persistence")
     key = None
     if m["backend"] == "gateway":
         key = models.gateway_key()
