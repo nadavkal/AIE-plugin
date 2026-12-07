@@ -188,3 +188,12 @@ def test_repro_gets_one_retry_before_asking_the_reporter(repo):
     pipeline.ticket_ready(c, "B-1")
     assert build.drive(c, "B-1").state == S.GATE_B_EVAL
     assert calls == [False, True] and not c.adapters["slack"].posts  # reporter never asked
+
+
+def test_test_files_in_other_languages_count_as_tests(tmp_path):
+    from orchestrator.policy import is_test
+    from orchestrator.build import _test_args
+    assert all(map(is_test, ["a/foo_test.go", "src/x.test.ts", "src/x.spec.js", "src/__tests__/x.tsx", "test_a.py"]))
+    assert not any(map(is_test, ["a/foo.go", "src/testing.ts", "src/contest.js"]))
+    (tmp_path / "a_test.go").write_text("package a\nfunc TestOne(t *testing.T) {}\nfunc helper() {}\nfunc TestTwo(t *testing.T) {}\n")
+    assert _test_args(tmp_path, "a_test.go") == ["TestOne", "TestTwo"] and _test_args(tmp_path, "t/test_a.py") == ["t/test_a.py"]

@@ -25,4 +25,5 @@ def is_protected(path: str, globs) -> bool:
 def is_test(path: str) -> bool:
     parts = path.replace("\\", "/").split("/")
     name = parts[-1]
-    return any(p in ("tests", "test") for p in parts[:-1]) or name.startswith("test_") or name.endswith("_test.py")
+    return (any(p in ("tests", "test", "__tests__") for p in parts[:-1]) or name.startswith("test_")
+            or name.endswith(("_test.py", "_test.go")) or ".test." in name or ".spec." in name)

@@ -5,6 +5,7 @@ The runner, not the agent, records the repro, verifies the fix and makes the com
 """
 from contextlib import contextmanager
 import json
+import re
 import shlex
 import shutil
 from pathlib import Path
@@ -20,7 +21,7 @@ TOOLS_BUILD = TOOLS_REPRO + ["Agent"]
 
 REPRO = """You are working ticket {key}, a bug. Read .sdlc/{key}/intent.md.
 Write a regression test that reproduces the bug as described. Rules:
-- Change only test files (under a tests/ or test/ directory, or named test_*.py). Never change app code.
+- Change only test files (under a tests/, test/ or __tests__/ directory, or named like test_*.py, *_test.go, *.test.ts, *.spec.js). Never change app code.
 - The only shell command you may run is {run} <test args>. Use it to confirm your test fails, and fails for the reported reason.
 - Do not touch .sdlc/.
 End your reply with JSON only, one of:
@@ -405,7 +406,14 @@ def _old_tests_break(c, wt, edited, files) -> list:
     if not edited or all(is_test(f) for f in files):
         return []  # only test edits: the old tests run on unchanged code, nothing new can break
     with _at_head(wt, edited):
-        return [(f, out) for f in edited if (out := _new_failures(c, wt, [f]))]
+        return [(f, out) for f in edited if (out := _new_failures(c, wt, _test_args(wt, f)))]
+
+
+def _test_args(wt, f) -> list:
+    """Go test scripts take test names, not files: a _test.go file becomes its Test functions."""
+    if f.endswith("_test.go") and Path(wt, f).exists():
+        return re.findall(r"^func (Test\w+)\(", Path(wt, f).read_text(), re.M) or [f]
+    return [f]
 
 
 @contextmanager
@@ -457,7 +465,7 @@ def _removed_and_used(c, t, wt, files, broken) -> list:
 def _new_failures(c, wt, args) -> str:
     """The test output (truthy) when the tests fail now and did not fail the same way on the untouched code, else ''."""
     rc, out = runner.run_tests(wt, args, c.test_cmd)
-    if rc == 0:
+    if rc == 0 or "AIE-VERDICT fail 0 tests parsed" in out:  # nothing ran: no evidence either way
         return ""
     after = routed._failures(out)
     runner.git(wt, "stash", "-q", "-u")
