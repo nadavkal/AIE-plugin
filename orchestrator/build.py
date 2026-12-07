@@ -280,6 +280,12 @@ def build(c, t):
             edited = routed._edited_tests(wt, files)
             note = (f"NOTE: this change edits or removes lines of existing tests in: {', '.join(edited)}. "
                     "Check each such edit against the ticket.\n\n") if edited else ""
+            broken = _old_tests_break(c, wt, edited, files)
+            if broken:
+                note += (f"NOTE: the ORIGINAL (unedited) version of {', '.join(broken)} fails on this change and passed "
+                         "before it. The change breaks behaviour those tests rely on (a removed or renamed name, a "
+                         "changed return or message). FAIL unless the ticket explicitly requires breaking it; keeping "
+                         "the old name as an alias or the old behaviour alongside the new one is the usual fix.\n\n")
             if why:
                 note += f"NOTE: the builder replied blocked: {why[:600]}\nJudge the change itself.\n\n"
             ok, reasons, rc_cost = c.review(goal, files, routed.ticket_context(c.repo, t.key) + note
@@ -307,6 +313,24 @@ def build(c, t):
     c.adapters["jira"].post(t.key, f"Build done: {sha[:10]} on {runner.branch(t.key)}. Gate B next.")
     c.store.put(t)
     return t
+
+
+def _old_tests_break(c, wt, edited, files) -> list:
+    """Run the ORIGINAL versions of the existing test files the change edited, on the new code. Returns the files
+    that now fail where they did not on the untouched code. pair3 f0341c0: both builds renamed a function with no
+    alias and rewrote the old test's import to match; the hidden test kept the old import."""
+    if not edited or all(is_test(f) for f in files):
+        return []  # only test edits: the old tests run on unchanged code, nothing new can break
+    saved = {f: Path(wt, f).read_bytes() if Path(wt, f).exists() else None for f in edited}
+    runner.git(wt, "checkout", "HEAD", "--", *edited)
+    try:
+        return [f for f in edited if _new_failures(c, wt, [f])]
+    finally:
+        for f, b in saved.items():
+            if b is None:
+                Path(wt, f).unlink(missing_ok=True)
+            else:
+                Path(wt, f).write_bytes(b)
 
 
 def _new_failures(c, wt, args) -> bool:

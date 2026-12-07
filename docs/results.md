@@ -54,3 +54,7 @@ Kept diffs compared with gold and the hidden tests. 6 of 7 are spec gaps; 1 is a
 - **openlibrary f0341c0** (test edit). The ticket names `publication_year(...)`; both arms renamed `get_publication_year` with no alias and rewrote the existing `test_utils.py` imports. The hidden `test_utils.py` still imports the old name, so the whole module fails. Gold keeps the old name. Running the ORIGINAL existing test file would have caught it (the offline old-test check above flags this kind).
 
 None is a build fault. The only one the pipeline could catch is the test edit. 6 of 7 need the hidden tests' details and the ticket does not give them.
+
+### Original-tests check (2026-12-07)
+
+Single build: when the change edits existing test files, their ORIGINAL versions are run on the new code (`build._old_tests_break`); a file that now fails and passed before is named to the Opus reviewer, which is told to FAIL unless the ticket requires the break. A note, not a hard reject: on f0341c0 the gold fix also breaks one original file (`test_add_book.py`; the ticket removes the override). Replayed on the live diff, the check flagged both files (`test_utils.py`, the real miss, and `test_add_book.py`). Live re-run of f0341c0 with it: built, still not resolved, the same rename with no alias ($0.64, 18.6m). The reviewer was told and passed it anyway, most likely because the ticket names the new function. The check works; the reviewer's call is the weak point.

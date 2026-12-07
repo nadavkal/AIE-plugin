@@ -172,3 +172,26 @@ def test_repair_keeps_the_rejected_change(repo):
     pipeline.ticket_ready(c, "B-1")
     assert build.drive(c, "B-1").state == S.GATE_B_EVAL
     assert seen and "# v1" in seen[0]
+
+
+def test_original_tests_that_break_are_named_to_the_reviewer(repo):
+    """pair3 f0341c0: a rename with no alias, and the old test's import rewritten to fit."""
+    import subprocess
+    (repo / "helpers.py").write_text("def old_name():\n    return 1\n")
+    (repo / "tests" / "test_helpers.py").write_text("from helpers import old_name\n\n\ndef test_it():\n    assert old_name() == 1\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "helpers"], cwd=repo, check=True)
+    a = fake()
+    def run(wt, prompt, **kw):
+        r = a(wt, prompt, **kw)
+        if r["out"].get("status") == "done":
+            (Path(wt) / "helpers.py").write_text("def new_name():\n    return 1\n")
+            (Path(wt) / "tests" / "test_helpers.py").write_text("from helpers import new_name\n\n\ndef test_it():\n    assert new_name() == 1\n")
+        return r
+    seen = []
+    c = ctx(repo, run, review=lambda goal, files, diff, tail: seen.append(diff) or (True, [], 0.0), single_review=True)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.GATE_B_EVAL
+    assert "ORIGINAL (unedited) version of tests/test_helpers.py fails" in seen[0]
+    # the agent's edited test is what gets committed, not the original put back for the check
+    assert "new_name" in (runner.worktree_path(repo, "B-1") / "tests" / "test_helpers.py").read_text()
