@@ -40,6 +40,9 @@ class Ctx:
     plan_reviewer: str = "sonnet"
     coder: str = runner.MODEL  # the one agent of a non-routed build
     single_review: bool = True  # non-routed build: review the whole change, one repair on a reject
+    # From the fresh50f miss trace: builder keeps moved public names importable and does every requirement; the
+    # reviewer treats observed-output ticket lines and its own minor findings as notes. Measured paired in held50.
+    trace_rules: bool = False
 
     def __post_init__(self):
         self.adapters = {k: _Own(a, self.store) if hasattr(a, "post") and not isinstance(a, _Own) else a

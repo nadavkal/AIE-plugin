@@ -232,6 +232,7 @@ ARMS = {  # pipeline variants for paired runs on the same tasks (AIE_ARMS=routed
     "routed+plan": {"plan_review": True},
     "single+plan": {"plan_review": True, "routed": False, "coder": "haiku", "single_review": True},
     "single-sonnet": {"routed": False, "coder": "sonnet", "single_review": True},  # pair3: no plan review (off by default)
+    "single-trace": {"routed": False, "coder": "sonnet", "single_review": True, "trace_rules": True},  # held50
 }
 
 
@@ -314,6 +315,8 @@ def run_one(row, cap_s=3600, arm="routed") -> dict:
         res["clarifications"] = cl.read_text()[:4000] if cl.exists() else ""
         log = repo / ".sdlc" / key / "routing.jsonl"
         res["routing"] = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+        rv = repo / ".sdlc" / key / "reviews.jsonl"
+        res["reviews"] = [json.loads(l) for l in rv.read_text().splitlines()] if rv.exists() else []
         if state == "GATE_B_EVAL":
             patch = subprocess.run(["git", "diff", "--binary", rootc, runner.branch(key)], cwd=repo,
                                    capture_output=True, text=True).stdout
