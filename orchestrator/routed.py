@@ -69,8 +69,8 @@ def default_review(goal, files, diff, check_tail):
     try:
         out, cost = llm.ask_json(REVIEW, f"GOAL: {goal}\nFILES: {', '.join(files)}\nCHECK OUTPUT (passed):\n{check_tail[-800:]}\n\nDIFF:\n{diff[:50000]}",
                                  model=models.config()["reviewer"], budget_usd=1.0)
-    except ValueError as e:  # unreadable verdict: a failed review, not a crashed build
-        return False, [f"review unreadable: {e}"[:300]], None
+    except (ValueError, RuntimeError) as e:  # unreadable, failed or timed-out review: a failed review, not a crashed run
+        return False, [f"review failed: {e}"[:300]], None
     return out.get("verdict") == "PASS", out.get("reasons") or [], cost
 
 
