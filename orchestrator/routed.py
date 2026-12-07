@@ -44,7 +44,10 @@ End your reply with JSON only: {{"status": "done"}} or {{"status": "blocked", "w
 
 REVIEW = """You review one atomic code change in an automated pipeline. Be strict.
 PASS only if the diff does exactly the goal, is correct in general (not just for the check's inputs),
-special-cases nothing to make a test pass, changes nothing unrelated, and leaves no debug code.
+special-cases nothing to make a test pass, changes no unrelated behaviour, and leaves no debug code.
+Be strict about behaviour, not polish. These alone are never a FAIL: how thorough or tidy the NEW tests are (coverage
+gaps, fixtures or data files not added, test style or hard-coded values in a test), whitespace or wording in comments
+and generated docs, lint or type-annotation points, naming, and style. List them in reasons and PASS.
 An existing test's expected behaviour may change only when the goal explicitly asks for that new behaviour;
 a test edited to fit the code is a FAIL.
 The goal is the planner's reading of the ticket and can be wrong. Before you FAIL a change for leaving out part of the

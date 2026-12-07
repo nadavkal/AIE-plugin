@@ -384,6 +384,10 @@ def build(c, t):
             prompt = base + ("\n\nYour previous change is still in the worktree and was rejected. Fix it: "
                              f"{'; '.join(problems)[:1500]}")
     if problems:
+        if runner.changed(wt):  # kept as an unreferenced commit, so a reject can be checked later (was it right?)
+            sha = runner.commit(wt, f"rejected: {t.key}")
+            runner.git(wt, "reset", "-q", "--hard", "HEAD~1")
+            Path(c.repo, ".sdlc", t.key, "rejected.json").write_text(json.dumps({"sha": sha, "problems": problems}))
         runner.discard(wt)
         c.adapters["jira"].post(t.key, "Build rejected: " + "; ".join(problems))
         return t

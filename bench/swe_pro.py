@@ -294,6 +294,14 @@ def run_one(row, cap_s=3600, arm="routed") -> dict:
             (CACHE / "patches").mkdir(exist_ok=True)  # kept so a hidden-test miss can be diagnosed
             res["patch"] = str(CACHE / "patches" / f"{iid}-{int(t0)}.diff")
             Path(res["patch"]).write_text(patch)
+        rej = repo / ".sdlc" / key / "rejected.json"
+        if state == "BUILDING" and rej.exists():  # grade the rejected change too: a too-strict reject would have resolved
+            patch = subprocess.run(["git", "diff", "--binary", rootc, json.loads(rej.read_text())["sha"]], cwd=repo,
+                                   capture_output=True, text=True).stdout
+            (CACHE / "patches").mkdir(exist_ok=True)
+            res["rejected_patch"] = str(CACHE / "patches" / f"{iid}-{int(t0)}-rejected.diff")
+            Path(res["rejected_patch"]).write_text(patch)
+            res["rejected_grade"] = grade(row, patch)
         runner.remove_worktree(repo, key)
     res["bucket"] = (("resolved" if res["grade"]["resolved"] else "built, not resolved") if "grade" in res else
                      {"WAITING_FOR_HUMAN": "gate-stopped", "NEEDS_CLARIFICATION": "gate-stopped",
