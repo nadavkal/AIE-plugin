@@ -68,3 +68,5 @@ Same 50 tasks as fresh50, single Sonnet build at today's defaults (plan question
 - The repro correction and the review rule stay if `fresh50f` resolves at least `fresh50` − 1 = 25. n=50: ±2 is noise.
 - Read, not a bar: how many rejects would have resolved (`rejected_grade`), and whether built-not-resolved grows (the looser review letting wrong changes through).
 
+Result (2026-12-07): fresh50f 30/50 (fresh50 26), cost $36 vs $38, 316 vs 410 min. Bar met: the repro correction and the review rule stay. Rejects 10 -> 3 (2 right, 1 wrong: ansible d6d2251); built-not-resolved 11 -> 15. One task lost to a review-call timeout that crashed the worker. Details: `docs/results.md`.
+

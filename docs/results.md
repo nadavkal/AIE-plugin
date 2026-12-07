@@ -100,3 +100,25 @@ checks on `UserVersion`; deeb15d: port as a segment and the default segments; th
 handling). Bars: asked on 8% of tickets, at most 2 each (met); the oracle resolved no more of the asked tickets
 than fresh50c, below the +1/3 bar. Plan questions go off by default. n=4: weak evidence either way, but even
 perfect answers did not help because the planner asked about the wrong forks.
+
+## fresh50f (2026-12-07, da5c0a2, `single-sonnet`, same 50 tasks as fresh50)
+
+Changes vs fresh50: `git rm -f`, a reviewed build may correct a wrong repro check that still fails on the unfixed
+code, the reviewer is strict on behaviour not polish, rejected builds are graded. Plan questions and
+`old_test_rules` off.
+
+| run | resolved | built, not resolved | rejected | gate-stopped | timeout/crash | cost | minutes |
+|---|---|---|---|---|---|---|---|
+| fresh50 | 26 | 11 | 10 | 2 | 1 | $37.88 | 410 |
+| fresh50f | 30 | 15 | 3 | 1 | 1 | $36.30 | 316 |
+
+- Bar (>= 25): met, 30. The repro correction and the review rule stay.
+- The crash is ansible 395e5e2 (resolved in fresh50): the Opus review call hit `llm.ask_json`'s 300 s timeout and
+  `TimeoutExpired` killed the worker. Counted as a miss. A harness fault, not a result.
+- 14 flips: 9 up, 2 down, 3 non-resolve moves. 5 of the 9 ups were fresh50 rejects (openlibrary c12943b, the
+  `git rm` fault; 30bc73a, 43f9e7e; qutebrowser 0fc6d11, e70f5b0). Down: qutebrowser 9b71c1e (built, not resolved),
+  ansible d6d2251 (rejected).
+- Rejects graded: 3. Two would not have resolved (openlibrary b67138b, a48fd6b): right. ansible d6d2251 would have
+  resolved: a wrong reject.
+- Built-not-resolved grew 11 -> 15. Of the 7 fewer rejects, 5 resolved and 3 moved to built-not-resolved
+  (qutebrowser 3e21c82, fcfa069; ansible 6cc9744). The looser review lets some wrong changes through, more right ones.
