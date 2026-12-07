@@ -31,6 +31,11 @@ class Ctx:
     costs: list = field(default_factory=list)
     routed: bool = True  # build as atomic tasks on the model ladder; False = one Sonnet agent does it all
     review: Callable = field(default=lambda *a: routed_mod.default_review(*a))  # -> (ok, reasons, cost)
+    plan_review: bool = False  # structured plan checked by a fresh reviewer before any code (one revision)
+    planner: str = runner.MODEL
+    plan_reviewer: str = "sonnet"
+    coder: str = runner.MODEL  # the one agent of a non-routed build
+    single_review: bool = False  # non-routed build: review the whole change, one repair on a reject
 
     def __post_init__(self):
         self.adapters = {k: _Own(a, self.store) if hasattr(a, "post") and not isinstance(a, _Own) else a

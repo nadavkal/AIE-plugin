@@ -15,7 +15,16 @@ TASK = {"id": "t1", "goal": "make add return the sum", "type": "edit-code", "tag
         "check": "tests/test_add.py"}
 
 
-DS = "gw:openrouter/deepseek/deepseek-v4.1-flash-1017"  # first rung of routing.json
+DS = "gw:openrouter/deepseek/deepseek-v4.1-flash-1017"  # a gateway first rung, so the gateway paths stay tested
+LADDER = {"gateway": "http://127.0.0.1:20128", "ladder": [DS, "haiku", "sonnet", "opus"], "disabled": [],
+          "claude_only_tags": ["security", "production", "money"], "reviewer": "opus",
+          "task_types": {"add-test": DS, "edit-code": DS, "doc-update": DS, "rename-refactor": DS,
+                         "new-module": "sonnet", "debug-failure": "sonnet"}}
+
+
+@pytest.fixture(autouse=True)
+def _ladder(monkeypatch):  # the tests pin their own ladder; the live routing.json may change
+    monkeypatch.setattr(models, "config", lambda: LADDER)
 
 def fake(worker, tasks=None):
     """Fake agent for every phase. worker(model, wt) does the task and returns its reply dict."""

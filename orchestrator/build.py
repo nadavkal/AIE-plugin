@@ -30,6 +30,26 @@ PLAN = """You are planning ticket {key}. Read .sdlc/{key}/intent.md and the repr
 Read the code; change nothing. Write a short plan: files to change, the change, and how to verify.
 End your reply with JSON only: {{"plan": "<markdown plan>"}}"""
 
+PLAN_RECORD = """You are planning ticket {key}. Read .sdlc/{key}/intent.md{extra}. Read the code; change nothing.
+Record, before any code is written:
+- behaviour: what the ticket asks for, in its own terms; copy every exact value it states (names, strings, formats, return values)
+- assumptions: each point the ticket does not settle, your choice, and the repo evidence (file:line) for it
+- preserve: existing behaviour the change must keep (public names and signatures, return shapes, messages, what existing
+  tests expect), each with file:line. A change the ticket does not ask for is not part of the plan.
+- checks: the tests that will prove the change (existing or new) and what each asserts
+- plan: markdown, the files to change and the change
+End your reply with JSON only:
+{{"behaviour": "...", "assumptions": [{{"claim": "...", "evidence": "..."}}], "preserve": ["..."], "checks": ["..."], "plan": "<markdown>"}}"""
+
+PLAN_REVIEW = """You check a plan for ticket {key} before any code is written. Someone else wrote it; be strict.
+Read .sdlc/{key}/intent.md{extra}, the plan in .sdlc/{key}/plan.json, and the code it cites. Change nothing.
+- Does `behaviour` say what the ticket asks, no more and no less, with the ticket's exact values?
+- Is each assumption backed by its evidence? Does the ticket, an answer, or an existing test contradict one?
+- Does `preserve` list the existing behaviour (names, signatures, return shapes, messages, tests) this change could
+  break, and does the plan keep it? Does the plan change anything the ticket does not ask to change?
+- Do the checks prove the ticket's behaviour?
+Reply with JSON only: {{"verdict": "PASS" or "REVISE", "issues": ["<what is wrong, and the fix>"]}}"""
+
 BUILD = """You are building ticket {key}. Read .sdlc/{key}/intent.md and the plan in .sdlc/{key}/plan.md.
 Implement the fix. Rules:
 - Do not modify the committed repro test; it must go from failing to passing. Command: {run} {repro_args}
@@ -41,11 +61,46 @@ End your reply with JSON only, one of:
 {{"status": "blocked", "why": "<reason>"}}"""
 
 
+MAX_BUILDS = 2  # build attempts per ticket, across every drive call
+SPEND_CAP = 15.0  # USD per ticket, all agent and review runs (Claude-equivalent cost on a subscription)
+
+
+def spend(repo, key) -> dict:
+    p = Path(repo, ".sdlc", key, "spend.json")
+    return json.loads(p.read_text()) if p.exists() else {"usd": 0.0, "builds": 0}
+
+
+def over_cap(c, key) -> bool:
+    """Spend recorded for the ticket plus this drive's own spend so far."""
+    return spend(c.repo, key)["usd"] + sum(x or 0.0 for x in c.costs[getattr(c, "_drive_mark", len(c.costs)):]) >= SPEND_CAP
+
+
 def drive(c, key, max_steps=4):
-    """Run phases until the ticket rests (waiting on a human, a review, or Gate B)."""
+    """Run phases until the ticket rests (waiting on a human, a review, or Gate B).
+    A ticket gets at most MAX_BUILDS builds and SPEND_CAP dollars over its whole life."""
     t = c.store.get(key)
+    c._drive_mark = mark = len(c.costs)
+    try:
+        return _drive(c, t, key, max_steps)
+    finally:
+        sp = spend(c.repo, key)
+        sp["usd"] = round(sp["usd"] + sum(x or 0.0 for x in c.costs[mark:]), 4)
+        Path(c.repo, ".sdlc", key).mkdir(parents=True, exist_ok=True)
+        Path(c.repo, ".sdlc", key, "spend.json").write_text(json.dumps(sp))
+        del c._drive_mark
+
+
+def _drive(c, t, key, max_steps):
     for _ in range(max_steps):
         before = t.state
+        if t.state == S.BUILDING:
+            sp = spend(c.repo, key)
+            if sp["builds"] >= MAX_BUILDS or over_cap(c, key):
+                c.adapters["jira"].post(key, f"Build stopped: ticket cap reached ({sp['builds']} of {MAX_BUILDS} builds, "
+                                             f"${sp['usd']:.2f} of ${SPEND_CAP:.0f}). A human decides what next.")
+                break
+            sp["builds"] += 1
+            Path(c.repo, ".sdlc", key, "spend.json").write_text(json.dumps(sp))
         if t.state == S.GATE_A_EVAL and t.scale == "bug" and not _status(c.repo, key, "repro.json") == "failing":
             t = repro(c, t)
         elif t.state == S.READY_FOR_PLAN and not Path(c.repo, ".sdlc", key, "plan.md").exists():
@@ -94,11 +149,17 @@ def repro(c, t):
 
 def plan(c, t):
     wt = _prepare(c, t)
-    res = c.agent(wt, PLAN.format(key=t.key), tools=TOOLS_READ, budget_usd=c.budget_usd)
-    c.costs.append(res["cost"])
-    text = (res["out"] or {}).get("plan")
+    if c.plan_review:
+        text = _reviewed_plan(c, t, wt)
+    else:
+        res = c.agent(wt, PLAN.format(key=t.key), tools=TOOLS_READ, budget_usd=c.budget_usd)
+        c.costs.append(res["cost"])
+        text = (res["out"] or {}).get("plan")
+        if not text:
+            c.adapters["jira"].post(t.key, "Planning failed: " + res["text"][-300:])
+            return t
     if not text:
-        c.adapters["jira"].post(t.key, "Planning failed: " + res["text"][-300:])
+        c.adapters["jira"].post(t.key, "Planning failed: no usable plan")
         return t
     for root in (c.repo, wt):
         Path(root, ".sdlc", t.key, "plan.md").write_text(text)
@@ -111,6 +172,55 @@ def plan(c, t):
     return t
 
 
+def _extra(c, t):
+    p = Path(c.repo, ".sdlc", t.key)
+    return "".join([", the answers in .sdlc/{0}/clarifications.md".format(t.key) if (p / "clarifications.md").exists() else "",
+                    ", the repro test named in .sdlc/{0}/repro.json".format(t.key) if (p / "repro.json").exists() else ""])
+
+
+def _reviewed_plan(c, t, wt):
+    """Structured plan, checked by a fresh reviewer before any code; one revision, then build anyway
+    (a hard stop here lost 21 of 136 SWE-bench Pro tasks in aie-oss). Returns the plan markdown or None."""
+    log = Path(c.repo, ".sdlc", t.key, "plan_review.jsonl")
+    extra, issues, rec = _extra(c, t), [], None
+    for rnd in (1, 2):
+        prompt = PLAN_RECORD.format(key=t.key, extra=extra) + (
+            "\n\nA reviewer found these problems in your last plan; fix them:\n- " + "\n- ".join(issues) if issues else "")
+        res = c.agent(wt, prompt, tools=TOOLS_READ, model=c.planner, budget_usd=c.budget_usd)
+        c.costs.append(res["cost"] or 0.0)
+        out = res["out"] or {}
+        if not out.get("plan"):
+            return rec and _render(rec)  # a failed revision keeps the first plan
+        rec = out
+        for root in (c.repo, wt):
+            Path(root, ".sdlc", t.key, "plan.json").write_text(json.dumps(rec, indent=2))
+        if rnd == 2:
+            break
+        rv = c.agent(wt, PLAN_REVIEW.format(key=t.key, extra=extra), tools=TOOLS_READ, model=c.plan_reviewer,
+                     budget_usd=c.budget_usd)
+        c.costs.append(rv["cost"] or 0.0)
+        v = rv["out"] or {}
+        issues = [str(i) for i in v.get("issues") or []]
+        with open(log, "a") as f:
+            f.write(json.dumps({"round": rnd, "verdict": v.get("verdict"), "issues": issues, "cost": rv["cost"]}) + "\n")
+        if v.get("verdict") != "REVISE" or not issues:
+            break
+    return _render(rec)
+
+
+def _render(rec):
+    lst = lambda xs: "\n".join(f"- {x}" for x in xs) or "- (none)"
+    asm = [f"{a.get('claim')} ({a.get('evidence')})" if isinstance(a, dict) else str(a) for a in rec.get("assumptions") or []]
+    return (f"## Behaviour\n{rec.get('behaviour', '')}\n\n## Assumptions\n{lst(asm)}\n\n"
+            f"## Keep (existing behaviour that must not change)\n{lst(rec.get('preserve') or [])}\n\n"
+            f"## Checks\n{lst(rec.get('checks') or [])}\n\n## Plan\n{rec['plan']}\n")
+
+
+def keep_list(repo, key) -> list:
+    p = Path(repo, ".sdlc", key, "plan.json")
+    return [str(x) for x in json.loads(p.read_text()).get("preserve") or []] if p.exists() else []
+
+
 def plan_accepted(c, key):
     t = c.store.get(key)
     fire(t, "plan_accepted")
@@ -119,37 +229,61 @@ def plan_accepted(c, key):
 
 
 def build(c, t):
+    """One agent builds the whole plan (c.coder). With c.single_review, a reviewer checks the whole change
+    and a rejected attempt gets one repair with the reasons, as in aie-oss."""
     wt = _prepare(c, t)
     # Read the record from the orchestrator's copy, not the worktree the agent works in.
     repro_rec = json.loads(Path(c.repo, ".sdlc", t.key, "repro.json").read_text()) if t.scale == "bug" else None
     repro_args = repro_rec["cmd"][1:] if repro_rec else []
-    prompt = BUILD.format(key=t.key, run=runner.RUN_TESTS, repro_args=shlex.join(repro_args))
-    res = c.agent(wt, prompt, tools=TOOLS_BUILD, budget_usd=c.budget_usd, on_start=lambda pid: c.store.set_run(t.key, pid))
-    c.costs.append(res["cost"])
-    c.store.set_run(t.key, None)  # agent is gone: a later cancel must not signal a recycled pid
-    now = c.store.get(t.key)
-    if now is None or now.state != S.BUILDING:
-        return now  # cancelled mid-build (issue_updated); its worktree is already gone
-    out = res["out"] or {}
-    files = runner.changed(wt)
-    problems = [f"protected: {f}" for f in files if is_protected(f, load(c.repo)["protected"])]
-    if repro_rec:
-        touched = set(runner.git(wt, "diff", "--name-only", "HEAD").split()) | set(files)
-        problems += [f"repro test changed: {f}" for f in touched if f in _repro_files(wt)]
-    if out.get("status") != "done":
-        problems.append("agent: " + (out.get("why") or res["text"][-300:]))
-    if not files:
-        problems.append("no changes")
-    elif repro_rec and all(is_test(f) or f.endswith("conftest.py") for f in files):
-        problems.append("a bug fix must change app code, not only tests")
-    if not problems and repro_rec:
-        runner.write_wrapper(wt, c.test_cmd)
-        v = record(t.key, repro_rec["cmd"], root=wt, name="verify.json")
-        _sync_back(c, wt, t.key, "verify.json")
-        if v["status"] != "passing":
-            problems.append(f"repro test still {v['status']}")
-    if not problems and out.get("test_args") and runner.run_tests(wt, shlex.split(out["test_args"]), c.test_cmd)[0] != 0:
-        problems.append("existing tests the agent ran now fail")
+    base = BUILD.format(key=t.key, run=runner.RUN_TESTS, repro_args=shlex.join(repro_args))
+    prompt, problems = base, []
+    for attempt in (1, 2):
+        if over_cap(c, t.key):
+            problems = [f"ticket spend cap ${SPEND_CAP} reached"]
+            break
+        res = c.agent(wt, prompt, tools=TOOLS_BUILD, model=c.coder, budget_usd=c.budget_usd,
+                      on_start=lambda pid: c.store.set_run(t.key, pid))
+        c.costs.append(res["cost"] or 0.0)
+        c.store.set_run(t.key, None)  # agent is gone: a later cancel must not signal a recycled pid
+        now = c.store.get(t.key)
+        if now is None or now.state != S.BUILDING:
+            return now  # cancelled mid-build (issue_updated); its worktree is already gone
+        out = res["out"] or {}
+        files = runner.changed(wt)
+        problems = [f"protected: {f}" for f in files if is_protected(f, load(c.repo)["protected"])]
+        if repro_rec:
+            touched = set(runner.git(wt, "diff", "--name-only", "HEAD").split()) | set(files)
+            problems += [f"repro test changed: {f}" for f in touched if f in _repro_files(wt)]
+        if out.get("status") != "done":
+            problems.append("agent: " + (out.get("why") or res["text"][-300:]))
+        if not files:
+            problems.append("no changes")
+        elif repro_rec and all(is_test(f) or f.endswith("conftest.py") for f in files):
+            problems.append("a bug fix must change app code, not only tests")
+        tail = ""
+        if not problems and repro_rec:
+            runner.write_wrapper(wt, c.test_cmd)
+            v = record(t.key, repro_rec["cmd"], root=wt, name="verify.json")
+            _sync_back(c, wt, t.key, "verify.json")
+            tail = v.get("tail", "")
+            if v["status"] != "passing":
+                problems.append(f"repro test still {v['status']}")
+        if not problems and out.get("test_args") and _new_failures(c, wt, shlex.split(out["test_args"])):
+            problems.append("existing tests the agent ran now fail")
+        if not problems and c.single_review:
+            plan_md = Path(c.repo, ".sdlc", t.key, "plan.md")
+            goal = "The whole ticket, as planned:\n" + (plan_md.read_text()[:4000] if plan_md.exists() else "(no plan)")
+            ok, reasons, rc_cost = c.review(goal, files, routed.ticket_context(c.repo, t.key) + routed.diff_text(wt, files)
+                                            + routed._after(wt, files), tail)
+            c.costs.append(rc_cost or 0.0)
+            if not ok:
+                problems.append("a reviewer rejected it: " + "; ".join(reasons))
+        if not problems:
+            break
+        runner.discard(wt)
+        if not c.single_review:
+            break
+        prompt = base + f"\n\nA previous attempt was rejected: {'; '.join(problems)[:1500]}"
     if problems:
         runner.discard(wt)
         c.adapters["jira"].post(t.key, "Build rejected: " + "; ".join(problems))
@@ -159,6 +293,23 @@ def build(c, t):
     c.adapters["jira"].post(t.key, f"Build done: {sha[:10]} on {runner.branch(t.key)}. Gate B next.")
     c.store.put(t)
     return t
+
+
+def _new_failures(c, wt, args) -> bool:
+    """True when the tests fail now and did not fail the same way on the untouched code."""
+    rc, out = runner.run_tests(wt, args, c.test_cmd)
+    if rc == 0:
+        return False
+    after = routed._failures(out)
+    runner.git(wt, "stash", "-q", "-u")
+    try:
+        rc0, out0 = runner.run_tests(wt, args, c.test_cmd)
+    finally:
+        runner.git(wt, "stash", "pop", "-q")
+    before = routed._failures(out0)
+    if rc0 == 0 or after is None or before is None:
+        return rc0 == 0 or after is None  # unreadable ids: a failure that was not there before counts
+    return bool(set(after) - set(before))
 
 
 def issue_updated(c, key):

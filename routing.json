@@ -1,15 +1,26 @@
 {
-  "_doc": "Ladder for build tasks, cheapest first. A task starts at its type's start rung and escalates on failure. Gateway rungs run through 9Router. Seeded from nadav-kit routing.json (deepseek paused 2026-09-24). Edit to add models; `python -m orchestrator.models` lists what is available.",
+  "_doc": "Ladder for build tasks, cheapest first. A task starts at its type's start rung and escalates on failure. Gateway rungs run through 9Router. Claude-only since 2026-12-07 (haiku on the Claude account replaced DeepSeek via 9Router; Nadav). Edit to add models; `python -m orchestrator.models` lists what is available.",
   "gateway": "http://127.0.0.1:20128",
-  "ladder": ["gw:openrouter/deepseek/deepseek-v4.1-flash-1017", "haiku", "sonnet", "opus"],
-  "disabled": ["gw:deepseek4.1", "gw:qwen3.8"],
-  "claude_only_tags": ["security", "production", "money"],
+  "ladder": [
+    "haiku",
+    "sonnet",
+    "opus"
+  ],
+  "disabled": [
+    "gw:deepseek4.1",
+    "gw:qwen3.8"
+  ],
+  "claude_only_tags": [
+    "security",
+    "production",
+    "money"
+  ],
   "reviewer": "opus",
   "task_types": {
-    "add-test": "gw:openrouter/deepseek/deepseek-v4.1-flash-1017",
-    "edit-code": "gw:openrouter/deepseek/deepseek-v4.1-flash-1017",
-    "doc-update": "gw:openrouter/deepseek/deepseek-v4.1-flash-1017",
-    "rename-refactor": "gw:openrouter/deepseek/deepseek-v4.1-flash-1017",
+    "add-test": "haiku",
+    "edit-code": "haiku",
+    "doc-update": "haiku",
+    "rename-refactor": "haiku",
     "new-module": "sonnet",
     "debug-failure": "sonnet"
   }

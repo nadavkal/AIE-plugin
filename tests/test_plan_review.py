@@ -1,0 +1,95 @@
+import json
+import sys
+from pathlib import Path
+
+from orchestrator import build, pipeline, runner
+from orchestrator.adapters.mock import mock_adapters
+from orchestrator.state.machine import S
+from orchestrator.state.store import Store
+from tests.test_build import CLEAR, ISSUES, REPRO_TEST, repo  # noqa: F401  (repo is a fixture)
+
+GOOD = "def add(a, b):\n    return a + b\n"
+REC = {"behaviour": "add returns the sum", "assumptions": [{"claim": "ints only", "evidence": "calc.py:1"}],
+       "preserve": ["add keeps its name and signature (calc.py:1)"], "checks": ["tests/test_add.py"], "plan": "fix add"}
+
+
+def fake(review_verdicts=("PASS",), fixes=(GOOD,)):
+    calls = {"plan": [], "review": 0, "build": 0}
+    verdicts, fix_list = list(review_verdicts), list(fixes)
+
+    def run(wt, prompt, *, tools, model="sonnet", **kw):
+        wt = Path(wt)
+        if "regression test" in prompt:
+            (wt / "tests" / "test_add.py").write_text(REPRO_TEST)
+            return {"out": {"status": "reproduced", "test_args": "tests/test_add.py"}, "text": "", "cost": 0.5}
+        if "You are planning" in prompt:
+            assert "Edit" not in tools
+            calls["plan"].append(prompt)
+            return {"out": dict(REC, behaviour=f"v{len(calls['plan'])}"), "text": "", "cost": 0.5}
+        if "You check a plan" in prompt:
+            assert "Edit" not in tools and json.loads((wt / ".sdlc" / "B-1" / "plan.json").read_text())["plan"]
+            calls["review"] += 1
+            v = verdicts.pop(0)
+            return {"out": {"verdict": v, "issues": ["checks miss the negative case"] if v == "REVISE" else []},
+                    "text": "", "cost": 0.5}
+        calls["build"] += 1
+        (wt / "calc.py").write_text(fix_list.pop(0) if fix_list else GOOD)
+        return {"out": {"status": "done", "summary": "add adds"}, "text": "", "cost": 0.5}
+    run.calls = calls
+    return run
+
+
+def ctx(repo, agent, review=None, **kw):
+    return pipeline.Ctx(Store(repo.parent / "p.db"), mock_adapters(ISSUES), repo, CLEAR, agent=agent,
+                        test_cmd=f"{sys.executable} -m pytest -q -p no:cacheprovider", routed=False,
+                        review=review or (lambda *a: (True, [], 0.1)), plan_review=True, **kw)
+
+
+def test_revise_gets_one_revision_then_builds(repo):
+    a = fake(review_verdicts=("REVISE",))
+    c = ctx(repo, a)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.GATE_B_EVAL  # no hard stop after the revision
+    assert len(a.calls["plan"]) == 2 and a.calls["review"] == 1
+    assert "checks miss the negative case" in a.calls["plan"][1]
+    md = (repo / ".sdlc" / "B-1" / "plan.md").read_text()
+    assert "## Keep" in md and "add keeps its name" in md and "v2" in md
+    logged = [json.loads(l) for l in (repo / ".sdlc" / "B-1" / "plan_review.jsonl").read_text().splitlines()]
+    assert logged[0]["verdict"] == "REVISE"
+
+
+def test_keep_list_reaches_the_code_reviewer(repo):
+    seen = []
+    c = ctx(repo, fake(), review=lambda goal, files, diff, tail: seen.append(diff) or (True, [], 0.0), single_review=True)
+    pipeline.ticket_ready(c, "B-1")
+    build.drive(c, "B-1")
+    assert seen and "KEEP" in seen[0] and "add keeps its name" in seen[0] and "TICKET:" in seen[0]
+
+
+def test_single_review_reject_gets_one_repair(repo):
+    a = fake(fixes=("def add(a, b):\n    return 5\n", GOOD))
+    verdicts = [(False, ["special-cases the test"], 0.1), (True, [], 0.1)]
+    c = ctx(repo, a, review=lambda *x: verdicts.pop(0), single_review=True)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.GATE_B_EVAL and a.calls["build"] == 2
+
+
+def test_ticket_build_cap_across_drives(repo):
+    c = ctx(repo, fake(), review=lambda *x: (False, ["no"], 0.0), single_review=True)
+    pipeline.ticket_ready(c, "B-1")
+    for _ in range(4):
+        build.drive(c, "B-1")
+    assert c.agent.calls["build"] == 2 * build.MAX_BUILDS  # two attempts per build, then the cap holds
+    sp = json.loads((repo / ".sdlc" / "B-1" / "spend.json").read_text())
+    assert sp["builds"] == build.MAX_BUILDS and sp["usd"] > 0
+    assert "Build stopped: ticket cap" in c.adapters["jira"].posts[-1][2]
+
+
+def test_spend_cap_stops_a_build(repo, monkeypatch):
+    monkeypatch.setattr(build, "SPEND_CAP", 1.0)  # repro 0.5 + plan 0.5 + review 0.5 spend it before any build
+    a = fake()
+    c = ctx(repo, a)
+    pipeline.ticket_ready(c, "B-1")
+    t = build.drive(c, "B-1")
+    assert t.state == S.BUILDING and a.calls["build"] == 0
+    assert "cap" in c.adapters["jira"].posts[-1][2]
