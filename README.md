@@ -12,13 +12,13 @@ Status: research prototype. It runs end to end on benchmarks (SWE-bench Pro, Amb
 
 1. **Intake.** A ticket becomes `.sdlc/<KEY>/intent.md` (the hydrator).
 2. **Gate A.** An LLM judge decides whether the ticket is clear enough to build. If not, the Ask-a-Human router sends at most 5 questions (Slack, mirrored to Jira), over at most 2 rounds.
-3. **Repro or plan.** Bugs get a failing test first (`orchestrator/repro.py`); features get a plan.
+3. **Repro, then plan.** Bugs get a failing test first (`orchestrator/repro.py`). Then a plan. Optionally (`plan_review`), the plan records the behaviour asked for, its assumptions with repo evidence, the existing behaviour to keep and the checks, and a fresh reviewer checks it before any code; one revision, then the build goes ahead.
 4. **Routed build** (`orchestrator/routed.py`). The plan is split into at most 6 atomic tasks. Each task runs on the cheapest rung of the model ladder in `routing.json` and is kept only if:
    - its diff stays inside the files it named,
    - its check fails before and passes after,
-   - an Opus review passes it (the reviewer also sees the ticket and rejects tests that expect values the ticket contradicts).
+   - an Opus review passes it (the reviewer also sees the ticket, the plan's keep list, and rejects tests that expect values the ticket contradicts).
 
-   A failed task gets one retry, then moves up the ladder. A gateway run that times out or hits the turn cap moves up straight away.
+   A failed task gets one retry, then moves up the ladder (haiku → sonnet → opus). A run that times out or hits the turn cap moves up straight away. A ticket gets at most 2 builds and $15 over its life.
 5. **Gate B.** A scout decides whether the change can ship without a human (not wired yet).
 
 ## Safety
@@ -58,8 +58,12 @@ Run the pipeline from a target repo:
 python3 <plugin root>/orchestrator/cli.py ready|poll|accept|edited ...
 ```
 
-Gateway rungs (`gw:...`) go through a local 9Router gateway at `routing.json`'s `gateway` URL. The token is read from the macOS keychain, using the service named in `~/.nadav-kit/models.json`. Without a gateway, set the ladder in `routing.json` to Claude models only.
+The ladder in `routing.json` is Claude-only (your Claude Code login). Gateway rungs (`gw:...`) still work through a local 9Router gateway at `routing.json`'s `gateway` URL if you add them; the token is read from the macOS keychain, using the service named in `~/.nadav-kit/models.json`.
 
 ## Results so far
 
-SWE-bench Pro, 20 fresh Python instances, after re-runs: 17 of 20 resolved. The remaining misses fail hidden-test details the spec does not state. The sample is small: this is evidence that the plumbing works, not a resolve rate. Details, root causes and known limits are in `CLAUDE.md`.
+SWE-bench Pro, Python instances, official grader:
+- 50 instances not used for tuning, first try: 27 of 50 resolved (54%), on the earlier DeepSeek-first ladder.
+- 20 instances used for tuning, after re-runs: 18 of 20.
+
+Most misses fail hidden-test details the ticket does not state, or change behaviour the ticket never asked to change. About a third of tasks flip outcome run to run, so small gaps are noise. Run log and root causes: [docs/results.md](docs/results.md); known limits: `CLAUDE.md`.
