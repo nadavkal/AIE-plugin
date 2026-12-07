@@ -286,3 +286,18 @@ def test_planner_fork_question_waits_then_plans_with_the_answer(repo):
     pipeline.reply(c, next(iter(t.threads.values())), "1. yes\n2. yes\n3. yes")
     assert build.drive(c, "B-1").state == S.GATE_B_EVAL
     assert asked == [True, False]  # one batch per ticket: the second plan may not ask again
+
+
+
+def test_trace_rules_reach_the_builder_and_the_reviewer_and_every_review_is_logged(repo):
+    a, prompts, seen = fake(fixes=("def add(a, b):\n    return 5\n", GOOD)), [], []
+    def agent(wt, prompt, **kw):
+        prompts.append(prompt)
+        return a(wt, prompt, **kw)
+    verdicts = [(False, ["special-cases the test"], 0.1), (True, [], 0.1)]
+    c = ctx(repo, agent, review=lambda g, f, diff, t: seen.append(diff) or verdicts.pop(0), single_review=True, trace_rules=True)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.GATE_B_EVAL
+    assert any("re-export" in p for p in prompts) and "observed run output" in seen[0]
+    log = [json.loads(l) for l in (repo / ".sdlc" / "B-1" / "reviews.jsonl").read_text().splitlines()]
+    assert [(r["attempt"], r["pass"]) for r in log] == [(1, False), (2, True)]

@@ -71,6 +71,19 @@ changed). A ticket that names a new function, field or format is not asking to r
 reasons; with no such line, FAIL and say what to keep.
 """
 
+# fresh50f trace: 757fcf4 moved build_titles with no re-export (shipped, failed); 6cc9744 and 811093f did 1-3 of ~8
+# requirements and passed review; d6d2251 was rejected on a ticket line that only paraphrased integration-test output.
+TRACE_BUILD = """- If you move a public function, class or constant to another module and the ticket does not ask to remove it from
+  the old one, keep it importable from the old path (a re-export).
+- Do every requirement in the ticket and its interface, not a subset. Before you reply, go through them one by one.
+"""
+TRACE_REVIEW = """NOTE: a ticket line that only describes observed run output (log or debug lines and counts, integration-test
+results) and names no function, option, field or message is context, not a requirement: do not FAIL on it alone. A
+finding you would call minor, or one that rests on code outside the diff you have not seen, goes in reasons; it is
+not a FAIL on its own.
+
+"""
+
 BUILD = """You are building ticket {key}. Read .sdlc/{key}/intent.md and the plan in .sdlc/{key}/plan.md.
 Implement the fix. Rules:
 {repro_rule}- The only shell commands you may run are {run} <test args> and ./.sdlc/rm <file> (deletes a file). Run the nearby existing tests (and the repro test, if there is one).
@@ -306,7 +319,7 @@ def build(c, t):
                      "value), you may correct that check only; it must still fail without your fix, and a reviewer checks "
                      "the edit against the ticket.\n" if c.single_review else "- Do not modify the repro test.\n")
                   ) if repro_rec else ""  # a story has no repro test
-    base = BUILD.format(key=t.key, run=runner.RUN_TESTS, repro_rule=repro_rule)
+    base = BUILD.format(key=t.key, run=runner.RUN_TESTS, repro_rule=repro_rule + (TRACE_BUILD if c.trace_rules else ""))
     prompt, problems = base, []
     for attempt in (1, 2):
         if over_cap(c, t.key):
@@ -372,11 +385,15 @@ def build(c, t):
                 note += (f"NOTE: the change edits the committed repro test in {', '.join(repro_edit)} (it still fails on the "
                          "unfixed code). PASS only if the original check asks for something the ticket does not (quote the "
                          "ticket line it contradicts or goes beyond) and the edited test still checks the reported bug.\n\n")
+            if c.trace_rules:
+                note += TRACE_REVIEW
             if why:
                 note += f"NOTE: the builder replied blocked: {why[:600]}\nJudge the change itself.\n\n"
             ok, reasons, rc_cost = (True, [], 0.0) if gone else c.review(goal, files, routed.ticket_context(c.repo, t.key) + note
                                             + routed.diff_text(wt, files) + routed._after(wt, files), tail)
             c.costs.append(rc_cost or 0.0)
+            with open(Path(c.repo, ".sdlc", t.key, "reviews.jsonl"), "a") as f:  # every verdict, not only the last one posted
+                f.write(json.dumps({"attempt": attempt, "pass": ok, "reasons": reasons}) + "\n")
             if not ok:
                 problems.append("a reviewer rejected it: " + "; ".join(reasons))
         if not problems:

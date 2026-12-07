@@ -61,3 +61,19 @@ Bars:
 - Gate B shadow is a log, no bar; it moves toward acting only after real tickets.
 
 Result (2026-12-07): fresh50 26/50, fresh50c 24/50. Build bar (≥25) missed: the rename hard reject and the quote rule are off (`Ctx.old_test_rules`); openlibrary 8a5a63a likely lost a correct fix to them, and how often the hard reject fired is not recorded. Plan questions asked on 4 tickets (8%, ≤2 each); the oracle re-run resolved 1 of 4, the same as fresh50c, so plan questions are off (`Ctx.plan_questions`). Three fixes from the miss trace (534d8c5, 33b01bb, 7ad3f6e) are in, not yet measured. Details: `docs/results.md`.
+
+## Run fresh50f (pre-registered 2026-12-07, before any result)
+Same 50 tasks as fresh50, single Sonnet build at today's defaults (plan questions off, `old_test_rules` off), plus the three fixes from the fresh50 miss trace: `git rm -f` (534d8c5), a reviewed build may correct a wrong repro check that still fails on the unfixed code (33b01bb), and the reviewer is strict on behaviour, not polish (7ad3f6e). Rejected builds are now graded (`rejected_grade`).
+- `git rm -f` is a plain bug fix: kept whatever the score.
+- The repro correction and the review rule stay if `fresh50f` resolves at least `fresh50` − 1 = 25. n=50: ±2 is noise.
+- Read, not a bar: how many rejects would have resolved (`rejected_grade`), and whether built-not-resolved grows (the looser review letting wrong changes through).
+
+Result (2026-12-07): fresh50f 30/50 (fresh50 26), cost $36 vs $38, 316 vs 410 min. Bar met: the repro correction and the review rule stay. Rejects 10 -> 3 (2 right, 1 wrong: ansible d6d2251); built-not-resolved 11 -> 15. One task lost to a review-call timeout that crashed the worker. Details: `docs/results.md`.
+
+
+## Run held50 (pre-registered 2026-12-08, before any result)
+50 SWE-bench Pro Python tasks never run before (79 were left; `held50-skip.json` = every id in any earlier run). New tasks, but the three repos (ansible, openlibrary, qutebrowser) were tuned on, so this is not the held-out set (`heldout.json`, other languages, untouched). Two arms, paired on the same tasks (`AIE_ARMS=single-sonnet,single-trace`), 3 workers × 17/17/16, from a detached worktree at the commit that adds this section. If fewer than 50 pass the gold/empty check, every passing one runs and n is reported.
+- `single-sonnet` = today's default. Its resolve count is the number to quote for the default on new tasks.
+- `single-trace` = the same plus `Ctx.trace_rules` (from the fresh50f miss trace: keep a moved public name importable, do every requirement, observed-output ticket lines and the reviewer's own minor findings are not FAILs on their own).
+- Bar: `trace_rules` goes on by default only if `single-trace` resolves at least as many as `single-sonnet`. Otherwise it stays off. n=50: ±2 is noise; expected gain is small (about 3 of 15 traced misses were addressable).
+- Read, not a bar: rejects per arm and how many would have resolved (`rejected_grade`); first-review verdicts (`reviews` in the row).

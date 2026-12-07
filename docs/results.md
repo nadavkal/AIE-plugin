@@ -100,3 +100,37 @@ checks on `UserVersion`; deeb15d: port as a segment and the default segments; th
 handling). Bars: asked on 8% of tickets, at most 2 each (met); the oracle resolved no more of the asked tickets
 than fresh50c, below the +1/3 bar. Plan questions go off by default. n=4: weak evidence either way, but even
 perfect answers did not help because the planner asked about the wrong forks.
+
+## fresh50f (2026-12-07, da5c0a2, `single-sonnet`, same 50 tasks as fresh50)
+
+Changes vs fresh50: `git rm -f`, a reviewed build may correct a wrong repro check that still fails on the unfixed
+code, the reviewer is strict on behaviour not polish, rejected builds are graded. Plan questions and
+`old_test_rules` off.
+
+| run | resolved | built, not resolved | rejected | gate-stopped | timeout/crash | cost | minutes |
+|---|---|---|---|---|---|---|---|
+| fresh50 | 26 | 11 | 10 | 2 | 1 | $37.88 | 410 |
+| fresh50f | 30 | 15 | 3 | 1 | 1 | $36.30 | 316 |
+
+- Bar (>= 25): met, 30. The repro correction and the review rule stay.
+- The crash is ansible 395e5e2 (resolved in fresh50): the Opus review call hit `llm.ask_json`'s 300 s timeout and
+  `TimeoutExpired` killed the worker. Counted as a miss. A harness fault, not a result.
+- Flips: 7 up, 3 down (26 + 7 - 3 = 30). 5 of the 7 ups were fresh50 rejects (openlibrary c12943b, the `git rm`
+  fault; 30bc73a, 43f9e7e; qutebrowser 0fc6d11, e70f5b0), 2 were built-not-resolved (openlibrary 431442c, ansible
+  cd473df). Down: qutebrowser 9b71c1e (built, not resolved), ansible d6d2251 (rejected), ansible 395e5e2 (crash).
+  5 more tasks moved between non-resolved buckets.
+- Rejects graded: 3. Two would not have resolved (openlibrary b67138b, a48fd6b): right. ansible d6d2251 would have
+  resolved: a wrong reject.
+- Built-not-resolved grew 11 -> 15. Of fresh50's 10 rejects, 8 now passed review: 5 resolved, 3 did not
+  (qutebrowser 3e21c82, fcfa069; ansible 6cc9744); 2 stayed rejected, and d6d2251 is a new reject. The looser
+  review lets some wrong changes through, more right ones.
+
+fresh50f misses, traced (2026-12-08, by reading ticket, gold, hidden tests and our diff; nothing re-run). 15 built,
+not resolved: 9 spec gaps (the hidden test pins a detail the ticket never gives: argv order, an internal signature,
+private helper names, exact warning or repr text, error type, a stub's call shape, a constructor default), 3 ticket
+contradictions (a1569ea, deeb15d, e1e5029: gold follows one ticket line, the build another), 2 partial builds that
+review passed (6cc9744 did 1 of ~8 requirements; 811093f left out two interface methods and the lockstep rewrite),
+1 moved public name with no re-export (757fcf4, the same task shipped the same miss in fresh50). The wrong reject
+(d6d2251) failed on a ticket line that paraphrases integration-test debug output, plus findings the reviewer itself
+called minor. About 12 of 15 cannot be fixed without the hidden tests. Rules for the other 3 and the reject are behind
+`Ctx.trace_rules` (off), measured paired in held50.
