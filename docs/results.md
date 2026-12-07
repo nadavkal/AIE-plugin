@@ -40,3 +40,17 @@ Bar set before the run (CLAUDE.md). Two harness faults found after pair2 were fi
 - Both missed 7, all built but failing hidden tests: ansible 11c1777, 5e36960, 7e1a347, b748ede; openlibrary f0341c0; qutebrowser e34dfc6, ff1c025. Same pattern as before: spec gaps and test edits, not build faults. Not traced yet.
 - routed: 14/24 here vs 14/22 in pair2, so the harness fix changed little for it. single with haiku went from 6/22 to Sonnet's 17/24; the coder model and the harness fix both changed, so this run does not split the two causes.
 - n=24, ~1/3 of tasks flip run to run: a 3-task gap is suggestive, not proven. routed stays available (`routed=True`, bench arm `routed`).
+
+### pair3 shared misses, traced (2026-12-07)
+
+Kept diffs compared with gold and the hidden tests. 6 of 7 are spec gaps; 1 is a test edit. Where both arms built, both failed for the same reason.
+
+- **ansible 11c1777** (spec gap). The hidden test's `run_command` mock takes one argument; both agents passed `errors=...`, so it raises TypeError. Gold passes nothing extra. The ticket asks for sorted output and a warning; gold does neither.
+- **ansible 5e36960** (spec gap). The hidden test expects `send_display('foo', color=None, stderr=False, ...)`, every default by name. Both agents forwarded `*args, **kwargs`. The ticket says the arguments "must exactly match the call signature of `Display.display`", which fits both readings.
+- **ansible 7e1a347** (spec gap). The hidden test expects `lag LAG1 dynamic id 100` / `exit` for an existing, unchanged LAG. Both agents emit nothing when nothing changes. The ticket never says to repeat it.
+- **ansible b748ede** (spec gap). The hidden test compares the multipart body byte for byte with a fixture built by `email.mime`: header order, base64 for files, `text/plain` on strings, sorted fields. The ticket says only "a valid multipart/form-data payload".
+- **qutebrowser e34dfc6** (spec gap, ticket contradicts the test). Step 3 of the ticket says `http://sharepoint/.../IT%20Documentation/...` "should not be classified as a valid URL"; the hidden test expects `is_url` True. The agent followed the ticket.
+- **qutebrowser ff1c025** (spec gap). The hidden tests need a new `regex=` option on `configtypes.String`; the ticket never mentions it.
+- **openlibrary f0341c0** (test edit). The ticket names `publication_year(...)`; both arms renamed `get_publication_year` with no alias and rewrote the existing `test_utils.py` imports. The hidden `test_utils.py` still imports the old name, so the whole module fails. Gold keeps the old name. Running the ORIGINAL existing test file would have caught it (the offline old-test check above flags this kind).
+
+None is a build fault. The only one the pipeline could catch is the test edit. 6 of 7 need the hidden tests' details and the ticket does not give them.
