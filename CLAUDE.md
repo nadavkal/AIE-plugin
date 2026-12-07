@@ -37,3 +37,6 @@ Live connector writes (waiting on a test issue/channel and approval), real PR on
 - The agent runs on the host (its tools are limited, not containerised). Third-party test code runs only in Docker.
 - sympy's runner exits 1 on an import error too, so `repro.py` can read a broken test as "failing". The verify step (must pass after the fix) catches most of these.
 - `repro.py KEY -- false` records "failing". It checks the exit code, not that the test targets the bug.
+
+## Paired run pair1 (pre-registered 2026-12-07, before any result)
+Ladder is Claude-only now (haiku → sonnet → opus; DeepSeek via 9Router dropped, Nadav 2026-12-07). Arms (`AIE_ARMS`, `bench/swe_pro.py` ARMS), each run on the same 21 SWE-bench Pro Python tasks never run before (`pair1-skip.json` = every id in any earlier run): `routed` (today's pipeline), `routed+plan` (structured plan + fresh Sonnet plan reviewer, one revision, KEEP list to every code reviewer), `single+plan` (same plan, one haiku coder, Opus review of the whole change, one repair). Bars: plan review goes on by default only if `routed+plan` resolves at least 3 more than `routed`; otherwise it stays off (it costs more). `single+plan` becomes the default build only if it resolves at least as many as `routed+plan` minus 1 at lower cost or time. n=21: a 1-2 task gap is noise.
