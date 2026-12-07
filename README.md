@@ -13,7 +13,9 @@ Status: research prototype. It runs end to end on benchmarks (SWE-bench Pro, Amb
 1. **Intake.** A ticket becomes `.sdlc/<KEY>/intent.md` (the hydrator).
 2. **Gate A.** An LLM judge decides whether the ticket is clear enough to build. If not, the Ask-a-Human router sends at most 5 questions (Slack, mirrored to Jira), over at most 2 rounds.
 3. **Repro, then plan.** Bugs get a failing test first (`orchestrator/repro.py`). Then a plan. Optionally (`plan_review`), the plan records the behaviour asked for, its assumptions with repo evidence, the existing behaviour to keep and the checks, and a fresh reviewer checks it before any code; one revision, then the build goes ahead.
-4. **Routed build** (`orchestrator/routed.py`). The plan is split into at most 6 atomic tasks. Each task runs on the cheapest rung of the model ladder in `routing.json` and is kept only if:
+4. **Build.** By default one Sonnet agent builds the whole plan; an Opus review checks the whole change, and a reject gets one repair that keeps the change. In a paired run on 24 tasks it resolved 17 vs the routed build's 14, for less cost and time.
+
+   **Routed build** (`routed=True`, `orchestrator/routed.py`). The plan is split into at most 6 atomic tasks. Each task runs on the cheapest rung of the model ladder in `routing.json` and is kept only if:
    - its diff stays inside the files it named,
    - its check fails before and passes after,
    - an Opus review passes it (the reviewer also sees the ticket, the plan's keep list, and rejects tests that expect values the ticket contradicts).
@@ -65,5 +67,6 @@ The ladder in `routing.json` is Claude-only (your Claude Code login). Gateway ru
 SWE-bench Pro, Python instances, official grader:
 - 50 instances not used for tuning, first try: 27 of 50 resolved (54%), on the earlier DeepSeek-first ladder.
 - 20 instances used for tuning, after re-runs: 18 of 20.
+- Paired run on 24 fresh instances (2026-12-07): single Sonnet build 17, routed build 14.
 
 Most misses fail hidden-test details the ticket does not state, or change behaviour the ticket never asked to change. About a third of tasks flip outcome run to run, so small gaps are noise. Run log and root causes: [docs/results.md](docs/results.md); known limits: `CLAUDE.md`.

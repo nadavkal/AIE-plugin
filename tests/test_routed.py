@@ -49,7 +49,7 @@ def fake(worker, tasks=None):
 def ctx(repo, agent, review=None):
     ok = review or (lambda *a: (True, [], 0.0))
     return pipeline.Ctx(Store(repo.parent / "r.db"), mock_adapters(ISSUES), repo, CLEAR, agent=agent,
-                        test_cmd=f"{sys.executable} -m pytest -q -p no:cacheprovider", review=ok)
+                        test_cmd=f"{sys.executable} -m pytest -q -p no:cacheprovider", review=ok, routed=True)
 
 
 def write(wt, name, body):

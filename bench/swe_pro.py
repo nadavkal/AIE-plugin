@@ -202,7 +202,7 @@ def ticket(row) -> dict:
 
 
 ARMS = {  # pipeline variants for paired runs on the same tasks (AIE_ARMS=routed,routed+plan,...)
-    "routed": {},
+    "routed": {"routed": True},
     "routed+plan": {"plan_review": True},
     "single+plan": {"plan_review": True, "routed": False, "coder": "haiku", "single_review": True},
     "single-sonnet": {"routed": False, "coder": "sonnet", "single_review": True},  # pair3: no plan review (off by default)

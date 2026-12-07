@@ -24,3 +24,19 @@ Bars set before the run (CLAUDE.md). pair1 was stopped after 3 tasks on two pipe
   - Worth trying only with a stronger coder, the checks trusted over the agent's own "blocked", and repairs that keep the rejected change.
 - **Routed misses (8):** 5 built but fail hidden tests (ansible 11c1777, 7e1a347, b748ede; openlibrary f0341c0; qutebrowser e34dfc6), 3 build rejects (ansible 29aea9f, 5e36960; qutebrowser ff1c025). Diffs kept in `patches/`, not traced yet. ansible stays the weak repo: routed resolved 3 of 8.
 - **Claude-only ladder:** the routed arm resolved 14/22 (64%). n50v2 on the DeepSeek-first ladder resolved 27/50 (54%). These are different tasks and n is small, so it is not a comparison. It does show the haiku-first ladder works.
+
+## Paired run pair3 (2026-12-07, e8ca1d6)
+
+Bar set before the run (CLAUDE.md). Two harness faults found after pair2 were fixed first. Both hit feature tickets, which have no repro commit: `run-tests` exited 128 on an unchanged worktree (git apply of an empty diff), and the build prompt named a repro test that did not exist. The single build was changed too: a "blocked" reply with a change goes on to the checks and the review, and a repair keeps the rejected change. Same 24 tasks as pair2 (the 22 plus pair1's 2 extras), each on both arms (`fresh 22 200 k/3 pair3`, results in `runs-pair3-s<k>.jsonl`). No outages.
+
+| arm | resolved | agent $ | build min |
+|---|---|---|---|
+| routed | 14/24 | 19.08 | 177 |
+| single-sonnet | 17/24 | 17.17 | 129 |
+
+- **Bar met: single-sonnet is now the default build** (`Ctx.routed=False`, `single_review=True`, coder Sonnet). It resolved 3 more, cost 10% less and took 27% less build time.
+- single-sonnet built all 24 (0 rejects). routed had 3 build rejects (ansible 29aea9f; qutebrowser e34dfc6, ff1c025).
+- Only single resolved: ansible 29aea9f, 42355d1; qutebrowser 66cfa15. Only routed resolved: none.
+- Both missed 7, all built but failing hidden tests: ansible 11c1777, 5e36960, 7e1a347, b748ede; openlibrary f0341c0; qutebrowser e34dfc6, ff1c025. Same pattern as before: spec gaps and test edits, not build faults. Not traced yet.
+- routed: 14/24 here vs 14/22 in pair2, so the harness fix changed little for it. single with haiku went from 6/22 to Sonnet's 17/24; the coder model and the harness fix both changed, so this run does not split the two causes.
+- n=24, ~1/3 of tasks flip run to run: a 3-task gap is suggestive, not proven. routed stays available (`routed=True`, bench arm `routed`).

@@ -40,6 +40,7 @@ def fake(review_verdicts=("PASS",), fixes=(GOOD,)):
 
 
 def ctx(repo, agent, review=None, **kw):
+    kw.setdefault("single_review", False)
     return pipeline.Ctx(Store(repo.parent / "p.db"), mock_adapters(ISSUES), repo, CLEAR, agent=agent,
                         test_cmd=f"{sys.executable} -m pytest -q -p no:cacheprovider", routed=False,
                         review=review or (lambda *a: (True, [], 0.1)), plan_review=True, **kw)
