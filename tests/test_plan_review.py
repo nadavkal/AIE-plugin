@@ -174,24 +174,80 @@ def test_repair_keeps_the_rejected_change(repo):
     assert seen and "# v1" in seen[0]
 
 
-def test_original_tests_that_break_are_named_to_the_reviewer(repo):
-    """pair3 f0341c0: a rename with no alias, and the old test's import rewritten to fit."""
+def _helpers(repo):
     import subprocess
     (repo / "helpers.py").write_text("def old_name():\n    return 1\n")
     (repo / "tests" / "test_helpers.py").write_text("from helpers import old_name\n\n\ndef test_it():\n    assert old_name() == 1\n")
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "helpers"], cwd=repo, check=True)
+
+
+def _builder(helpers, test):
     a = fake()
     def run(wt, prompt, **kw):
         r = a(wt, prompt, **kw)
         if r["out"].get("status") == "done":
-            (Path(wt) / "helpers.py").write_text("def new_name():\n    return 1\n")
-            (Path(wt) / "tests" / "test_helpers.py").write_text("from helpers import new_name\n\n\ndef test_it():\n    assert new_name() == 1\n")
+            (Path(wt) / "helpers.py").write_text(helpers)
+            (Path(wt) / "tests" / "test_helpers.py").write_text(test)
         return r
+    return run
+
+
+def test_rename_without_alias_that_old_tests_use_is_rejected(repo):
+    """pair3 f0341c0: a rename with no alias, and the old test's import rewritten to fit."""
+    _helpers(repo)
+    # the ticket names add (calc.add); the change renames add_old to add with no alias
+    (repo / "helpers.py").write_text("def add_old():\n    return 1\n")
+    (repo / "tests" / "test_helpers.py").write_text("from helpers import add_old\n\n\ndef test_it():\n    assert add_old() == 1\n")
+    import subprocess
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "rename base"], cwd=repo, check=True)
+    run = _builder("def add():\n    return 1\n", "from helpers import add\n\n\ndef test_it():\n    assert add() == 1\n")
+    c = ctx(repo, run, review=lambda *a: (True, [], 0.0), single_review=True)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.BUILDING
+    assert "removes add_old" in c.adapters["jira"].posts[-1][2]
+
+
+def test_original_tests_that_break_are_named_to_the_reviewer(repo):
+    _helpers(repo)
+    run = _builder("def old_name():\n    return 2\n", "from helpers import old_name\n\n\ndef test_it():\n    assert old_name() == 2\n")
     seen = []
     c = ctx(repo, run, review=lambda goal, files, diff, tail: seen.append(diff) or (True, [], 0.0), single_review=True)
     pipeline.ticket_ready(c, "B-1")
     assert build.drive(c, "B-1").state == S.GATE_B_EVAL
     assert "ORIGINAL (unedited) version of tests/test_helpers.py fails" in seen[0]
     # the agent's edited test is what gets committed, not the original put back for the check
-    assert "new_name" in (runner.worktree_path(repo, "B-1") / "tests" / "test_helpers.py").read_text()
+    assert "== 2" in (runner.worktree_path(repo, "B-1") / "tests" / "test_helpers.py").read_text()
+    assert json.loads((repo / ".sdlc" / "B-1" / "gate_b.json").read_text())["decision"] == "auto_ship"
+
+
+def test_gate_b_shadow_flags_removed_public_names():
+    from orchestrator.gates.gate_b import removed_names
+    d = ("diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n-def old(x):\n+def new(x):\n-def kept():\n+def kept(y):\n"
+         "-def _private():\n-class Gone:\n+Gone = Other\n"
+         "diff --git a/tests/test_m.py b/tests/test_m.py\n-def test_x():\n")
+    assert removed_names(d) == ["m.py: old"]
+
+
+def test_planner_fork_question_waits_then_plans_with_the_answer(repo):
+    asked = []
+    def run(wt, prompt, *, tools, **kw):
+        wt = Path(wt)
+        if "regression test" in prompt:
+            (wt / "tests" / "test_add.py").write_text(REPRO_TEST)
+            return {"out": {"status": "reproduced", "test_args": "tests/test_add.py"}, "text": "", "cost": 0.0}
+        if "You are planning" in prompt:
+            asked.append("forks" in prompt)
+            q = [{"text": "Keep the old name?", "options": ["yes", "no"], "default": "yes"}] * 5 if "forks" in prompt else []
+            return {"out": {"plan": "fix add", "questions": q}, "text": "", "cost": 0.0}
+        (wt / "calc.py").write_text(GOOD)
+        return {"out": {"status": "done"}, "text": "", "cost": 0.0}
+    c = ctx(repo, run)
+    c.plan_review = False
+    pipeline.ticket_ready(c, "B-1")
+    t = build.drive(c, "B-1")
+    assert t.state == S.WAITING_FOR_HUMAN and t.rounds == 1
+    assert len(json.loads((repo / ".sdlc" / "B-1" / "plan_questions.json").read_text())) == build.PLAN_QUESTIONS
+    pipeline.reply(c, next(iter(t.threads.values())), "1. yes\n2. yes\n3. yes")
+    assert build.drive(c, "B-1").state == S.GATE_B_EVAL
+    assert asked == [True, False]  # one batch per ticket: the second plan may not ask again

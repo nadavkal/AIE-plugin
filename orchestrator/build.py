@@ -26,9 +26,23 @@ End your reply with JSON only, one of:
 {{"status": "reproduced", "test_args": "<args to {run} that run only your new test>"}}
 {{"status": "cannot_reproduce", "missing": "<what the reporter must tell us>"}}"""
 
-PLAN = """You are planning ticket {key}. Read .sdlc/{key}/intent.md and the repro test it names in .sdlc/{key}/repro.json.
+PLAN = """You are planning ticket {key}. Read .sdlc/{key}/intent.md{extra}.
 Read the code; change nothing. Write a short plan: files to change, the change, and how to verify.
-End your reply with JSON only: {{"plan": "<markdown plan>"}}"""
+{ask_rule}End your reply with JSON only: {{"plan": "<markdown plan>", "questions": []}}"""
+
+# Plan-time questions: the planner has read the code, so it can tell a real fork from a question the code answers.
+# Bounded so people are not pestered: at most PLAN_QUESTIONS, one batch per ticket, and only while the ticket is under
+# pipeline.MAX_ROUNDS batches in all. Usually none.
+PLAN_QUESTIONS = 3
+ASK_RULE = """Before you plan, look for forks: points where (a) the ticket contradicts itself, or contradicts code or tests
+it does not ask to change, or (b) two readings of the ticket give different behaviour that a caller or a test would
+observe (a public name kept or removed, a signature, a return value or shape, message text, a format, a default) and
+neither the ticket, the code nor the tests settle it. Not forks: implementation choices, style, anything one reading
+clearly dominates, anything the code answers. Usually there are none; then "questions" is []. Otherwise put at most
+{n} in "questions", the ones most likely to make the change wrong, each as
+{{"text": "<the question in the reporter's terms, no code>", "options": ["...", "..."], "default": "<your pick>"}}.
+Still write the full plan, using your defaults.
+"""
 
 PLAN_RECORD = """You are planning ticket {key}. Read .sdlc/{key}/intent.md{extra}. Read the code; change nothing.
 Record, before any code is written:
@@ -106,6 +120,8 @@ def _drive(c, t, key, max_steps):
             t = plan(c, t)
         elif t.state == S.BUILDING:
             t = routed.build(c, t) if c.routed else build(c, t)
+            if t.state == S.GATE_B_EVAL:
+                gate_b_shadow(c, t)
         if t.state == before:
             break
     return t
@@ -151,9 +167,15 @@ def plan(c, t):
     if c.plan_review:
         text = _reviewed_plan(c, t, wt)
     else:
-        res = c.agent(wt, PLAN.format(key=t.key), tools=TOOLS_READ, budget_usd=c.budget_usd)
+        may_ask = c.plan_questions and _may_ask(c, t)
+        prompt = PLAN.format(key=t.key, extra=_extra(c, t), ask_rule=ASK_RULE.format(n=PLAN_QUESTIONS) if may_ask else "")
+        res = c.agent(wt, prompt, tools=TOOLS_READ, budget_usd=c.budget_usd)
         c.costs.append(res["cost"])
-        text = (res["out"] or {}).get("plan")
+        out = res["out"] or {}
+        text = out.get("plan")
+        qs = [q for q in out.get("questions") or [] if isinstance(q, dict) and q.get("text") and q.get("default")]
+        if may_ask and qs:
+            return _ask_plan(c, t, qs[:PLAN_QUESTIONS])
         if not text:
             c.adapters["jira"].post(t.key, "Planning failed: " + res["text"][-300:])
             return t
@@ -167,6 +189,44 @@ def plan(c, t):
         c.adapters["jira"].post(t.key, "Plan written and auto-accepted (bug).")
     else:
         c.adapters["jira"].post(t.key, "Plan written; waiting for an engineer or lead to accept it.")
+    c.store.put(t)
+    return t
+
+
+def gate_b_shadow(c, t) -> dict:
+    """Gate B in shadow mode (plan slice 4): decide auto-ship vs human on the built branch, log it, change nothing.
+    Tests and review passed already (the build only gets here when they did)."""
+    from orchestrator.gates import gate_b
+    wt = runner.worktree_path(c.repo, t.key)
+    base = runner.git(c.repo, "rev-parse", "HEAD").strip()
+    changes = [tuple(l.split("\t")[::len(l.split("\t")) - 1]) for l in
+               runner.git(wt, "diff", "--name-status", base, "HEAD").splitlines() if l.strip()]
+    top = {p.split("/")[0] for p in runner.git(c.repo, "ls-tree", "--name-only", "HEAD").split()}
+    gone = gate_b.removed_names(runner.git(wt, "diff", base, "HEAD"))
+    cfg = load(c.repo)
+    failed = gate_b.scout(changes, base_top_dirs=top, tests_passed=True, review_passed=True, breaking_contract=bool(gone),
+                          protected=cfg["protected"], max_files=cfg["max_files"])
+    if gone:
+        failed = [f if f != "breaking API/schema change" else "removed public names: " + ", ".join(gone) for f in failed]
+    rec = {"decision": "needs_human" if failed else "auto_ship", "failed": failed, "files": len(changes)}
+    Path(c.repo, ".sdlc", t.key, "gate_b.json").write_text(json.dumps(rec, indent=2))  # shadow: a log, no Jira post
+    return rec
+
+
+def _may_ask(c, t) -> bool:
+    return t.rounds < pipeline.MAX_ROUNDS and not Path(c.repo, ".sdlc", t.key, "plan_questions.json").exists()
+
+
+def _ask_plan(c, t, qs):
+    """One batch of plan-time questions, then wait (zero compute) like any Gate A question."""
+    from orchestrator.clarify import router
+    from orchestrator.hydrator.hydrate import add_questions
+    qs = [{**q, "kind": q.get("kind") or "product", "options": q.get("options") or ["yes", "no"]} for q in qs]
+    Path(c.repo, ".sdlc", t.key, "plan_questions.json").write_text(json.dumps(qs, indent=2))
+    fire(t, "plan_question")
+    t.rounds += 1
+    t.threads, t.answered = router.ask(t.key, qs, c.adapters), []
+    add_questions(c.repo, t.key, t.rounds, router.render(qs))
     c.store.put(t)
     return t
 
@@ -281,14 +341,19 @@ def build(c, t):
             note = (f"NOTE: this change edits or removes lines of existing tests in: {', '.join(edited)}. "
                     "Check each such edit against the ticket.\n\n") if edited else ""
             broken = _old_tests_break(c, wt, edited, files)
+            gone = _removed_and_used(c, t, wt, files, broken)
+            if gone:  # deterministic: a rename with no alias that existing tests still import (pair3 f0341c0)
+                problems.append(f"the change removes {', '.join(gone)}, which the original version of an existing test still "
+                                "uses and the ticket never names; keep the old name (an alias is enough) and keep the test")
+                broken = []
             if broken:
-                note += (f"NOTE: the ORIGINAL (unedited) version of {', '.join(broken)} fails on this change and passed "
+                note += (f"NOTE: the ORIGINAL (unedited) version of {', '.join(f for f, _ in broken)} fails on this change and passed "
                          "before it. The change breaks behaviour those tests rely on (a removed or renamed name, a "
                          "changed return or message). FAIL unless the ticket explicitly requires breaking it; keeping "
                          "the old name as an alias or the old behaviour alongside the new one is the usual fix.\n\n")
             if why:
                 note += f"NOTE: the builder replied blocked: {why[:600]}\nJudge the change itself.\n\n"
-            ok, reasons, rc_cost = c.review(goal, files, routed.ticket_context(c.repo, t.key) + note
+            ok, reasons, rc_cost = (True, [], 0.0) if gone else c.review(goal, files, routed.ticket_context(c.repo, t.key) + note
                                             + routed.diff_text(wt, files) + routed._after(wt, files), tail)
             c.costs.append(rc_cost or 0.0)
             if not ok:
@@ -317,14 +382,14 @@ def build(c, t):
 
 def _old_tests_break(c, wt, edited, files) -> list:
     """Run the ORIGINAL versions of the existing test files the change edited, on the new code. Returns the files
-    that now fail where they did not on the untouched code. pair3 f0341c0: both builds renamed a function with no
+    that now fail where they did not on the untouched code, with their output. pair3 f0341c0: both builds renamed a function with no
     alias and rewrote the old test's import to match; the hidden test kept the old import."""
     if not edited or all(is_test(f) for f in files):
         return []  # only test edits: the old tests run on unchanged code, nothing new can break
     saved = {f: Path(wt, f).read_bytes() if Path(wt, f).exists() else None for f in edited}
     runner.git(wt, "checkout", "HEAD", "--", *edited)
     try:
-        return [f for f in edited if _new_failures(c, wt, [f])]
+        return [(f, out) for f in edited if (out := _new_failures(c, wt, [f]))]
     finally:
         for f, b in saved.items():
             if b is None:
@@ -333,11 +398,30 @@ def _old_tests_break(c, wt, edited, files) -> list:
                 Path(wt, f).write_bytes(b)
 
 
-def _new_failures(c, wt, args) -> bool:
-    """True when the tests fail now and did not fail the same way on the untouched code."""
+def _removed_and_used(c, t, wt, files, broken) -> list:
+    """Old names the change renamed away (to a new name the ticket gives, which contains or is contained in the old one)
+    that a broken original test still imports or reads, when the ticket never names the old one. Only renames: a fix
+    that deletes a function outright may be right (gold does that on qutebrowser 3d01c20, ff1c025); that goes to the
+    reviewer as a note instead."""
+    from orchestrator.gates.gate_b import DEF, removed_names
+    if not broken:
+        return []
+    intent = Path(c.repo, ".sdlc", t.key, "intent.md")
+    ticket = intent.read_text() if intent.exists() else ""
+    diff = routed.diff_text(wt, files)
+    new = {m[2] for l in diff.splitlines() if (m := DEF.match(l)) and m[1] == "+" and m[2] in ticket}
+    names = {x.split(": ", 1)[1] for x in removed_names(diff)}
+    names = {n for n in names if any(a != n and (a in n or n in a) for a in new)}
+    return sorted(n for n in names if n not in ticket and any(
+        f"cannot import name '{n}'" in out or f"has no attribute '{n}'" in out or f"name '{n}' is not defined" in out
+        for _, out in broken))
+
+
+def _new_failures(c, wt, args) -> str:
+    """The test output (truthy) when the tests fail now and did not fail the same way on the untouched code, else ''."""
     rc, out = runner.run_tests(wt, args, c.test_cmd)
     if rc == 0:
-        return False
+        return ""
     after = routed._failures(out)
     runner.git(wt, "stash", "-q", "-u")
     try:
@@ -346,8 +430,8 @@ def _new_failures(c, wt, args) -> bool:
         runner.git(wt, "stash", "pop", "-q")
     before = routed._failures(out0)
     if rc0 == 0 or after is None or before is None:
-        return rc0 == 0 or after is None  # unreadable ids: a failure that was not there before counts
-    return bool(set(after) - set(before))
+        return out if (rc0 == 0 or after is None) else ""  # unreadable ids: a failure that was not there before counts
+    return out if set(after) - set(before) else ""
 
 
 def issue_updated(c, key):

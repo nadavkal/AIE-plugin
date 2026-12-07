@@ -21,6 +21,7 @@ Agentic SDLC pipeline from `docs/plan.md` (intent → spec → plan in `docs/`).
 Live connector writes (waiting on a test issue/channel and approval), real PR on a remote, Gate B wiring after `GATE_B_EVAL`, parallel task worktrees, the agent itself in a container, code-simplifier agent, observability connectors, `spec.md` drafting, artifact commits + SHA sync to Jira, Stage 6 monitor, agentic PR review and evals workflows, Gate B CI wrapper, a resolve-rate run on SWE-bench Pro (n≥50).
 
 ## Known limits
+- No live writes (Jira, Slack, GitHub) until the company approves production use (Nadav, 2026-12-07). A working rule, not a code check (Nadav): do not run anything that writes live; reads are fine.
 - Pipeline agent runs are sandboxed by `hooks/sandbox_guard.py` (Bash = `./.sdlc/run-tests` only, file tools = worktree only); `claude --allowedTools` alone did NOT hold in headless runs. Check live with `python3 -m bench.sandbox_smoke` (~$0.03). Interactive sessions get only the edit guard; Bash there can still write files.
 - Gateway (9Router) model cost is unknown for subscription/combo ids; the routing log records None. OpenRouter ids are priced from OpenRouter's public list.
 - Gateway agents see repo content (sent to third-party providers). Secret-like files are blocked by the sandbox hook; tagged sensitive tasks stay on Claude.
@@ -47,3 +48,14 @@ Result (pair2, 22 tasks, 2026-12-07): routed 14, routed+plan 15 (+39% cost), sin
 Two harness faults found after pair2 (both hit feature tickets, which have no repro commit): the bench's `run-tests` failed with exit 128 on an unchanged worktree (`git apply` of an empty diff), so no test could run before the agent's first edit; and the build prompt told feature builds to keep a "committed repro test" that does not exist. Fixed, plus single build changes: a "blocked" reply with a change goes on to the checks and the review; a repair keeps the rejected change. Arms on the same 22 pair2 tasks (`pair3-skip.json` = every other candidate): `routed` (default) and `single-sonnet` (one Sonnet coder, no plan review, Opus review of the whole change, one repair). Bar: `single-sonnet` becomes the default build only if it resolves at least `routed` − 1 and costs less or takes less build time. Otherwise routed stays. n=22: a 1-2 task gap is noise.
 
 Result (pair3, 24 tasks, 2026-12-07): routed 14, single-sonnet 17 at 10% less cost and 27% less build time. Bar met: single Sonnet is the default build; routed stays as `routed=True`. Details: `docs/results.md`.
+
+## Run fresh50 + combined run (pre-registered 2026-12-07, before any result)
+Few full runs: the 50-task run is the bottleneck, so changes are measured offline where they can be and together where they cannot.
+- Baseline `fresh50`: 50 never-run tasks, single Sonnet build at b7528dd (original-tests note on), standard ticket-only answers.
+- Offline, no build: Gate B shadow over every kept graded diff (188 before fresh50, 2026-12-07): would-auto-ship share of resolved vs not-resolved diffs.
+- One combined run `fresh50c` on the same 50 tasks, every change on at once: Gate B shadow; plan-time questions (≤3, one batch, only while under 2 batches); rename-without-alias hard check; reviewer must quote the ticket for a broken original test. Answers stay ticket-only, so the score is comparable.
+- Then a small oracle re-run only on the tasks that asked (`AIE_ORACLE=1`: the mock reporter knows the gold fix) to measure what answers would buy.
+Bars:
+- Keep the build changes if `fresh50c` resolves at least `fresh50` − 1 (n=50: ±2 is noise) and every reject caused by the hard check or the quote rule is read and is right (no correct fix lost).
+- Plan questions stay on only if at most 20% of tickets get any (and ≤3 each), and the oracle re-run resolves at least 1/3 more of the asked tickets than `fresh50c` did. Otherwise off by default.
+- Gate B shadow is a log, no bar; it moves toward acting only after real tickets.

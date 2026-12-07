@@ -74,9 +74,12 @@ def workspace(row, patch: str, root: Path) -> Path:
 def grade(row, patch: str) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         ws = workspace(row, patch, Path(tmp))
-        r = subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none",
-                            "-v", f"{ws}:/workspace", "--entrypoint", "/bin/bash", image(row), "-c", "bash /workspace/entryscript.sh"],
-                           capture_output=True, text=True, timeout=TEST_TIMEOUT)
+        try:
+            r = subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none",
+                                "-v", f"{ws}:/workspace", "--entrypoint", "/bin/bash", image(row), "-c", "bash /workspace/entryscript.sh"],
+                               capture_output=True, text=True, timeout=TEST_TIMEOUT)
+        except subprocess.TimeoutExpired:  # a hung test run: not resolved (a baseline check then skips the task)
+            return {"resolved": False, "error": f"grade timed out after {TEST_TIMEOUT}s"}
         out = ws / "output.json"
         if not out.exists():
             return {"resolved": False, "error": (r.stdout + r.stderr)[-500:]}
@@ -250,7 +253,12 @@ def run_one(row, cap_s=3600, arm="routed") -> dict:
             t = pipeline.ticket_ready(c, key)
             for _ in range(6):
                 if t.state == S.WAITING_FOR_HUMAN:
-                    t, hc = answer(c, t, tk["description"])
+                    # AIE_ORACLE=1: the mock reporter also knows the reference fix (what they wanted), as a real
+                    # reporter would; it answers only what is asked. Off: it knows only the ticket text.
+                    known = tk["description"] + (("\n\nWHAT YOU ACTUALLY WANT (the fix you would accept; answer from it, "
+                                                  "in plain words, never quote code):\n" + row["patch"][:20000])
+                                                 if os.environ.get("AIE_ORACLE") else "")
+                    t, hc = answer(c, t, known)
                     judge_cost[0] += hc
                 wt = runner.create_worktree(repo, key, c.test_cmd)
                 (wt / ".sdlc" / "env.sh").write_text("\n".join(envs) + "\n")
@@ -272,6 +280,11 @@ def run_one(row, cap_s=3600, arm="routed") -> dict:
         res["plan_review"] = [json.loads(l) for l in pr.read_text().splitlines()] if pr.exists() else []
         posts = c.adapters["jira"].posts
         res["last_jira"] = posts[-1][2][:2000] if posts else ""  # why a build was rejected or stopped
+        for name in ("gate_b", "plan_questions"):
+            p = repo / ".sdlc" / key / f"{name}.json"
+            res[name] = json.loads(p.read_text()) if p.exists() else None
+        cl = repo / ".sdlc" / key / "clarifications.md"
+        res["clarifications"] = cl.read_text()[:4000] if cl.exists() else ""
         log = repo / ".sdlc" / key / "routing.jsonl"
         res["routing"] = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
         if state == "GATE_B_EVAL":

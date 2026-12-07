@@ -31,6 +31,7 @@ TRANSITIONS = {
     (S.WAITING_FOR_HUMAN, "sla_expired"): S.NEEDS_CLARIFICATION,
     (S.NEEDS_CLARIFICATION, "reopened"): S.INGESTED,  # ai-ready label added again
     (S.READY_FOR_PLAN, "plan_accepted"): S.BUILDING,
+    (S.READY_FOR_PLAN, "plan_question"): S.WAITING_FOR_HUMAN,  # the planner found a fork the ticket leaves open
     (S.BUILDING, "pr_opened"): S.GATE_B_EVAL,
     (S.BUILDING, "issue_updated"): S.HYDRATING,  # mid-build Jira edit: caller cancels the runner
     (S.GATE_B_EVAL, "auto_ship"): S.AUTO_SHIPPING,
