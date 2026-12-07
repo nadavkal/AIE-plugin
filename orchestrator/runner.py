@@ -62,7 +62,7 @@ def write_wrapper(wt, test_cmd):
     wrapper.write_text(f'#!/bin/sh\nexec env -i PATH="$PATH" HOME="$HOME" PYTHONDONTWRITEBYTECODE=1 {test_cmd} "$@"\n')
     wrapper.chmod(0o755)
     rm = Path(wt, ".sdlc", "rm")
-    rm.write_text('#!/bin/sh\nexec git rm -q -- "$@"\n')  # no -r: files only
+    rm.write_text('#!/bin/sh\nexec git rm -qf -- "$@"\n')  # no -r: files only
     rm.chmod(0o755)
 
 
