@@ -35,7 +35,7 @@ class Ctx:
     # Rename-without-alias hard reject + reviewer must quote the ticket for a broken original test. Off: fresh50c
     # resolved 24 vs fresh50's 26 (bar was >= 25) and likely lost a correct fix (openlibrary 8a5a63a).
     old_test_rules: bool = False
-    plan_questions: bool = True  # the planner may send one bounded batch of questions about forks the ticket leaves open
+    plan_questions: bool = False  # off: oracle re-run 2026-12-07 resolved 1 of 4 asked, same as without answers. The planner may send one bounded batch of questions about forks the ticket leaves open
     planner: str = runner.MODEL
     plan_reviewer: str = "sonnet"
     coder: str = runner.MODEL  # the one agent of a non-routed build

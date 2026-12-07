@@ -277,7 +277,7 @@ def test_planner_fork_question_waits_then_plans_with_the_answer(repo):
             return {"out": {"plan": "fix add", "questions": q}, "text": "", "cost": 0.0}
         (wt / "calc.py").write_text(GOOD)
         return {"out": {"status": "done"}, "text": "", "cost": 0.0}
-    c = ctx(repo, run)
+    c = ctx(repo, run, plan_questions=True)  # off by default since the oracle re-run
     c.plan_review = False
     pipeline.ticket_ready(c, "B-1")
     t = build.drive(c, "B-1")
