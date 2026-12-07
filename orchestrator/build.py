@@ -251,9 +251,9 @@ def build(c, t):
         out = res["out"] or {}
         files = runner.changed(wt)
         problems = [f"protected: {f}" for f in files if is_protected(f, load(c.repo)["protected"])]
-        if repro_rec:
-            touched = set(runner.git(wt, "diff", "--name-only", "HEAD").split()) | set(files)
-            problems += [f"repro test changed: {f}" for f in touched if f in _repro_files(wt)]
+        if repro_rec:  # as in routed: only the repro commit's own lines are locked; older tests in its file may change
+            rlines = routed._repro_lines(wt)
+            problems += [f"repro test changed: {f}" for f in files if f in _repro_files(wt) and routed._removes(wt, f, rlines)]
         if out.get("status") != "done":
             problems.append("agent: " + (out.get("why") or res["text"][-300:]))
         if not files:
@@ -273,8 +273,11 @@ def build(c, t):
         if not problems and c.single_review:
             plan_md = Path(c.repo, ".sdlc", t.key, "plan.md")
             goal = "The whole ticket, as planned:\n" + (plan_md.read_text()[:4000] if plan_md.exists() else "(no plan)")
-            ok, reasons, rc_cost = c.review(goal, files, routed.ticket_context(c.repo, t.key) + routed.diff_text(wt, files)
-                                            + routed._after(wt, files), tail)
+            edited = routed._edited_tests(wt, files)
+            note = (f"NOTE: this change edits or removes lines of existing tests in: {', '.join(edited)}. "
+                    "Check each such edit against the ticket.\n\n") if edited else ""
+            ok, reasons, rc_cost = c.review(goal, files, routed.ticket_context(c.repo, t.key) + note
+                                            + routed.diff_text(wt, files) + routed._after(wt, files), tail)
             c.costs.append(rc_cost or 0.0)
             if not ok:
                 problems.append("a reviewer rejected it: " + "; ".join(reasons))

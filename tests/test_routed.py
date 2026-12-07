@@ -498,3 +498,25 @@ def test_reviewer_sees_the_changed_app_files_in_full(repo):
         return {"out": {"status": "done"}}
     assert run_bug(ctx(repo, fake(worker), review=review)).state == S.GATE_B_EVAL
     assert "FULL FILE AFTER THE CHANGE: calc.py\n" + GOOD in seen[0]
+
+
+def test_unusable_split_gets_a_second_split(repo):
+    splits = []
+
+    def agent(wt, prompt, *, tools, model="sonnet", **kw):
+        wt = Path(wt)
+        if "regression test" in prompt:
+            (wt / "tests" / "test_add.py").write_text(REPRO_TEST)
+            return {"out": {"status": "reproduced", "test_args": "tests/test_add.py"}, "text": "", "cost": 0.0}
+        if "You are planning" in prompt:
+            return {"out": {"plan": "fix add"}, "text": "", "cost": 0.0}
+        if "smallest atomic tasks" in prompt:
+            splits.append(prompt)
+            bad = dict(TASK, check="tests/test_add.py -k 'hsv(1, 2)'")
+            return {"out": {"tasks": [bad if len(splits) == 1 else TASK]}, "text": "", "cost": 0.0}
+        write(wt, "calc.py", GOOD)
+        return {"out": {"status": "done"}, "text": "", "cost": 0.0}
+    c = ctx(repo, agent)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.GATE_B_EVAL
+    assert len(splits) == 2 and "hsv(1, 2)" in splits[1]

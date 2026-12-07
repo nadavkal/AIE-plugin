@@ -148,8 +148,16 @@ def build(c, t):
             return c.store.get(t.key)
         tasks = (res["out"] or {}).get("tasks")
         probs = validate(tasks, c.repo)
-        if probs:
-            return reject("task split unusable: " + "; ".join(probs))
+        if probs:  # one more split with the problems, as for a bad task; then reject
+            bad = "; ".join(probs)
+            shown = [x.get("check") for x in tasks if isinstance(x, dict)] if isinstance(tasks, list) else []
+            _log(log, {"task": "-", "type": "-", "model": "sonnet", "attempt": split_round, "cost": res["cost"]},
+                 "split_unusable", f"{bad} | checks: {shown}"[:500])
+            if split_round == 2:
+                return reject(f"task split unusable: {bad} (checks: {shown})"[:1500])
+            reason = (f"\n\nA previous split was unusable: {bad}. Each check is plain arguments to {runner.RUN_TESTS}: "
+                      f"file paths, test ids and -k/-m words, no shell characters ;&|`$<>(){{}}\\ (it was: {shown})")[:1500]
+            continue
         Path(c.repo, ".sdlc", t.key, "tasks.json").write_text(json.dumps(tasks, indent=2))
         repro_files = _repro_files(wt)
         repro_lines = _repro_lines(wt)

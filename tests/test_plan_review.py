@@ -93,3 +93,54 @@ def test_spend_cap_stops_a_build(repo, monkeypatch):
     t = build.drive(c, "B-1")
     assert t.state == S.BUILDING and a.calls["build"] == 0
     assert "cap" in c.adapters["jira"].posts[-1][2]
+
+
+def test_single_build_may_change_older_tests_in_the_repro_file(repo):
+    """Only the repro commit's own lines are locked, as in the routed build."""
+    def run(wt, prompt, *, tools, model="sonnet", **kw):
+        wt, f = Path(wt), Path(wt) / "tests" / "test_other.py"
+        if "regression test" in prompt:  # the repro goes into an existing test file
+            f.write_text(f.read_text() + "\n\n" + REPRO_TEST)
+            return {"out": {"status": "reproduced", "test_args": "tests/test_other.py"}, "text": "", "cost": 0.0}
+        if "You are planning" in prompt:
+            return {"out": REC, "text": "", "cost": 0.0}
+        if "You check a plan" in prompt:
+            return {"out": {"verdict": "PASS", "issues": []}, "text": "", "cost": 0.0}
+        (wt / "calc.py").write_text(GOOD)
+        f.write_text(f.read_text().replace("assert True", "assert 1"))  # an older test's line changes
+        return {"out": {"status": "done"}, "text": "", "cost": 0.0}
+    c = ctx(repo, run)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.GATE_B_EVAL
+
+
+def test_single_build_may_not_change_the_repro_test(repo):
+    def run(wt, prompt, *, tools, model="sonnet", **kw):
+        wt, f = Path(wt), Path(wt) / "tests" / "test_add.py"
+        if "regression test" in prompt:
+            f.write_text(REPRO_TEST)
+            return {"out": {"status": "reproduced", "test_args": "tests/test_add.py"}, "text": "", "cost": 0.0}
+        if "You are planning" in prompt:
+            return {"out": REC, "text": "", "cost": 0.0}
+        if "You check a plan" in prompt:
+            return {"out": {"verdict": "PASS", "issues": []}, "text": "", "cost": 0.0}
+        (wt / "calc.py").write_text(GOOD)
+        f.write_text(REPRO_TEST.replace("== 5", "== add(2, 3)"))
+        return {"out": {"status": "done"}, "text": "", "cost": 0.0}
+    c = ctx(repo, run)
+    pipeline.ticket_ready(c, "B-1")
+    assert build.drive(c, "B-1").state == S.BUILDING
+    assert "repro test changed" in c.adapters["jira"].posts[-1][2]
+
+
+def test_usage_limit_stops_the_run(monkeypatch, tmp_path):
+    import subprocess as sp
+    import pytest
+    out = json.dumps({"is_error": True, "result": "Claude AI usage limit reached|1765000000", "api_error_status": 429})
+    class P:
+        pid, returncode = 1, 1
+        def communicate(self, *a, **k):
+            return out, ""
+    monkeypatch.setattr(sp, "Popen", lambda *a, **k: P())
+    with pytest.raises(runner.UsageLimit):
+        runner.run_agent(tmp_path, "x", tools=["Read"], model="haiku")

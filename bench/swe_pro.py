@@ -263,7 +263,8 @@ def run_one(row, cap_s=3600, arm="routed") -> dict:
             state, err = "TIMEOUT", f"cap {cap_s}s"
         finally:
             signal.alarm(0)
-        res = {"instance_id": iid, "arm": arm, "type": tk["type"], "state": state, "err": err, "minutes": round((time.time() - t0) / 60, 1),
+        res = {"instance_id": iid, "arm": arm, "commit": subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=HERE,
+               capture_output=True, text=True).stdout.strip(), "type": tk["type"], "state": state, "err": err, "minutes": round((time.time() - t0) / 60, 1),
                "agent_usd": round(sum(c.costs), 3), "judge_usd": round(judge_cost[0], 3)}
         pr = repo / ".sdlc" / key / "plan_review.jsonl"
         res["plan_review"] = [json.loads(l) for l in pr.read_text().splitlines()] if pr.exists() else []
