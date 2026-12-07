@@ -61,3 +61,10 @@ Bars:
 - Gate B shadow is a log, no bar; it moves toward acting only after real tickets.
 
 Result (2026-12-07): fresh50 26/50, fresh50c 24/50. Build bar (≥25) missed: the rename hard reject and the quote rule are off (`Ctx.old_test_rules`); openlibrary 8a5a63a likely lost a correct fix to them, and how often the hard reject fired is not recorded. Plan questions asked on 4 tickets (8%, ≤2 each); the oracle re-run resolved 1 of 4, the same as fresh50c, so plan questions are off (`Ctx.plan_questions`). Three fixes from the miss trace (534d8c5, 33b01bb, 7ad3f6e) are in, not yet measured. Details: `docs/results.md`.
+
+## Run fresh50f (pre-registered 2026-12-07, before any result)
+Same 50 tasks as fresh50, single Sonnet build at today's defaults (plan questions off, `old_test_rules` off), plus the three fixes from the fresh50 miss trace: `git rm -f` (534d8c5), a reviewed build may correct a wrong repro check that still fails on the unfixed code (33b01bb), and the reviewer is strict on behaviour, not polish (7ad3f6e). Rejected builds are now graded (`rejected_grade`).
+- `git rm -f` is a plain bug fix: kept whatever the score.
+- The repro correction and the review rule stay if `fresh50f` resolves at least `fresh50` − 1 = 25. n=50: ±2 is noise.
+- Read, not a bar: how many rejects would have resolved (`rejected_grade`), and whether built-not-resolved grows (the looser review letting wrong changes through).
+
