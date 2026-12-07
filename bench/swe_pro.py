@@ -30,7 +30,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 CACHE = Path.home() / ".cache" / "aie-swe-pro"
 HARNESS = "https://raw.githubusercontent.com/scaleapi/SWE-bench_Pro-os/main"
-CANDIDATES = HERE / "data" / "swe_pro_candidates.json"
+CANDIDATES = Path(os.environ.get("AIE_CANDIDATES") or HERE / "data" / "swe_pro_candidates.json")  # AIE_CANDIDATES: a fixed list, e.g. the held-out set
 TEST_TIMEOUT = 1800
 
 
@@ -168,16 +168,38 @@ git diff --cached --binary {root} > .sdlc/agent.diff
 o=.sdlc/test-out
 docker run --rm --platform linux/amd64 --network none -v "$PWD/.sdlc:/workspace:ro" --entrypoint /bin/bash {image} \\
   -c '. /workspace/env.sh; cd /app && git reset -q --hard {base} && git clean -qfd && {{ [ ! -s /workspace/agent.diff ] || git apply /workspace/agent.diff; }} \\
-      && rm -rf .git && bash /workspace/run_script.sh "$@"' _ "$@" > $o 2>&1
+      && rm -rf .git && if [ -f /workspace/judge.sh ]; then bash /workspace/judge.sh "$@"; else bash /workspace/run_script.sh "$@"; fi' _ "$@" > $o 2>&1
 rc=$?
-cat $o
+{usage}cat $o
 """ + "{verdict}\n"
+# Non-Python images: the instance's own parser.py judges the run, as the grader does. Their scripts often lose the exit
+# code (flipt `go test || true`, navidrome pipes into awk), so the exit code says nothing. No test parsed = fail: a
+# check that ran nothing (a compile error, a name that matched no test) never counts as passing.
+JUDGE_SH = r"""d=$(dirname "$0")
+bash "$d/run_script.sh" "$@" > /tmp/aie.so 2> /tmp/aie.se
+rc=$?
+cat /tmp/aie.so /tmp/aie.se
+python "$d/parser.py" /tmp/aie.so /tmp/aie.se /tmp/aie.json > /dev/null 2>&1
+python - <<'PY' 2>/dev/null || echo "AIE-VERDICT fail 0 tests parsed"
+import json
+s = [t["status"] for t in json.load(open("/tmp/aie.json"))["tests"]]
+bad = [t for t in s if t in ("FAILED", "ERROR")]
+print("AIE-VERDICT", "fail" if bad or "PASSED" not in s else "pass", len(s), "tests parsed,", len(bad), "failed")
+PY
+exit $rc
+"""
+USAGE = {  # what the repo's run_script.sh takes, printed at the top of every run-tests output
+    "go": "run-tests args: Go test function names (TestFoo TestBar), not files; they join into a -run regex.",
+    "js": "run-tests args: test file paths. A pass/fail line from the repo's own result parser ends the output.",
+    "ts": "run-tests args: test file paths (this repo may run its whole suite). A pass/fail line ends the output.",
+}
 # Pass/fail from pytest's last summary line, as the official grader reads results, not the exit code: some
 # images exit 1 after all tests pass (qutebrowser's Xvfb prints "XIO: fatal IO error" on teardown).
 # No summary line (no tests ran, a crash, git apply failed): keep the exit code. Reads $o and $rc.
 # Every summary line counts (some scripts loop one pytest run per file); colour codes (ansible-test --color) are stripped.
 # ansible's scripts end each run with `|| true`, so without this every ansible check "passes".
-VERDICT = r"""s=$(perl -pe 's/\e\[[0-9;]*m//g' $o | grep -E "^=+ .*[0-9]+ (passed|failed|errors?)")
+VERDICT = r"""case "$(grep -a '^AIE-VERDICT ' $o | tail -1)" in *" pass "*) exit 0;; *" fail "*) exit 1;; esac
+s=$(perl -pe 's/\e\[[0-9;]*m//g' $o | grep -E "^=+ .*[0-9]+ (passed|failed|errors?)")
 if echo "$s" | grep -qE "[0-9]+ (failed|errors?)"; then exit 1; elif echo "$s" | grep -qE "[0-9]+ passed"; then exit 0; fi
 exit $rc"""
 
@@ -240,7 +262,9 @@ def run_one(row, cap_s=3600, arm="routed") -> dict:
         rootc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
         tools = tmp / "tools"
         tools.mkdir()
-        (tools / "run.sh").write_text(RUN_SH.format(root=rootc, image=image(row), base=row["base_commit"], verdict=VERDICT))
+        lang = row["repo_language"]
+        usage = f"echo '{USAGE[lang]}'\n" if lang in USAGE else ""
+        (tools / "run.sh").write_text(RUN_SH.format(root=rootc, image=image(row), base=row["base_commit"], verdict=VERDICT, usage=usage))
         iid = row["instance_id"]
         envs = [line.strip().replace("ENV", "export", 1) for kind in ("base_dockerfile", "instance_dockerfile")
                 for line in fetch(f"dockerfiles/{kind}/{iid}/Dockerfile").splitlines() if line.strip().startswith("ENV")]
@@ -263,6 +287,9 @@ def run_one(row, cap_s=3600, arm="routed") -> dict:
                 wt = runner.create_worktree(repo, key, c.test_cmd)
                 (wt / ".sdlc" / "env.sh").write_text("\n".join(envs) + "\n")
                 shutil.copy(CACHE / "harness" / "run_scripts" / iid / "run_script.sh", wt / ".sdlc" / "run_script.sh")
+                if lang != "python":  # Python keeps the pytest-summary verdict, so earlier runs stay comparable
+                    shutil.copy(CACHE / "harness" / "run_scripts" / iid / "parser.py", wt / ".sdlc" / "parser.py")
+                    (wt / ".sdlc" / "judge.sh").write_text(JUDGE_SH)
                 if t.state == S.READY_FOR_PLAN and (repo / ".sdlc" / key / "plan.md").exists():
                     t = build.plan_accepted(c, key)  # bench stands in for the engineer who accepts feature plans
                 t = build.drive(c, key)
@@ -317,7 +344,7 @@ def fresh(n, pool=60, shard="0/1", tag=""):
     except the ids in <tag>-skip.json."""
     k, N = map(int, shard.split("/"))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))  # so a kill still runs the cleanup below
-    if len(json.loads(CANDIDATES.read_text())) < pool:
+    if not os.environ.get("AIE_CANDIDATES") and len(json.loads(CANDIDATES.read_text())) < pool:  # a fixed list never grows
         CANDIDATES.write_text(json.dumps([r["instance_id"] for r in select(load_rows(), pool)], indent=1))
     out = CACHE / (f"runs-{tag}-s{k}.jsonl" if tag else "runs.jsonl")
     arms = os.environ.get("AIE_ARMS", "routed").split(",")  # each task runs every arm, so the arms are paired

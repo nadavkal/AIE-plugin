@@ -18,9 +18,9 @@ def test_list_fields_parse_without_eval():
 
 
 def test_wrapper_runs_tests_in_the_image_with_network_off():
-    sh = swe_pro.RUN_SH.format(root="r00t", image="img:tag", base="b4se", verdict=swe_pro.VERDICT)
+    sh = swe_pro.RUN_SH.format(root="r00t", image="img:tag", base="b4se", verdict=swe_pro.VERDICT, usage="")
     assert "--network none" in sh and "git diff --cached --binary r00t" in sh and "git reset -q --hard b4se" in sh
-    assert "rm -rf .git" in sh and 'bash /workspace/run_script.sh "$@"' in sh
+    assert "rm -rf .git" in sh and 'bash /workspace/run_script.sh "$@"' in sh and "judge.sh" in sh
 
 
 def test_verdict_reads_the_pytest_summary_not_the_exit_code(tmp_path):
@@ -37,3 +37,27 @@ def test_verdict_reads_the_pytest_summary_not_the_exit_code(tmp_path):
     assert verdict("error: patch failed\n", 1) == 1
     assert verdict("\x1b[31m==== \x1b[1m1 failed\x1b[0m, 2 passed in 1s ====\x1b[0m\n", 0) == 1
     assert verdict("==== 1 failed in 1s ====\n==== 3 passed in 1s ====\n", 0) == 1
+    assert verdict("--- FAIL: TestX\nAIE-VERDICT pass 3 tests parsed, 0 failed\n", 0) == 0
+    assert verdict("ok\nAIE-VERDICT fail 3 tests parsed, 1 failed\n", 0) == 1  # flipt: `go test || true` exits 0
+    assert verdict("AIE-VERDICT fail 0 tests parsed\n", 0) == 1
+
+
+def test_judge_uses_the_instance_parser_not_the_exit_code(tmp_path):
+    import shutil
+    import subprocess
+    if not shutil.which("python"):
+        import pytest
+        pytest.skip("images have `python`; this host does not")
+    (tmp_path / "judge.sh").write_text(swe_pro.JUDGE_SH)
+    (tmp_path / "parser.py").write_text(
+        "import json, sys\nst = open(sys.argv[1]).read().split()\n"
+        "json.dump({'tests': [{'name': str(i), 'status': s} for i, s in enumerate(st)]}, open(sys.argv[3], 'w'))\n")
+
+    def judge(statuses, rc):
+        (tmp_path / "run_script.sh").write_text(f"echo {statuses}\nexit {rc}\n")
+        r = subprocess.run(["bash", str(tmp_path / "judge.sh")], capture_output=True, text=True)
+        return r.returncode, r.stdout.strip().splitlines()[-1]
+    assert judge("PASSED PASSED", 0) == (0, "AIE-VERDICT pass 2 tests parsed, 0 failed")
+    assert judge("PASSED FAILED", 0)[1].startswith("AIE-VERDICT fail")
+    assert judge("", 0)[1].startswith("AIE-VERDICT fail 0")
+    assert judge("SKIPPED", 2) == (2, "AIE-VERDICT fail 1 tests parsed, 0 failed")
