@@ -317,6 +317,8 @@ def run_one(row, cap_s=3600, arm="routed") -> dict:
         res["routing"] = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
         rv = repo / ".sdlc" / key / "reviews.jsonl"
         res["reviews"] = [json.loads(l) for l in rv.read_text().splitlines()] if rv.exists() else []
+        at = repo / ".sdlc" / key / "attempts.jsonl"
+        res["attempts"] = [json.loads(l) for l in at.read_text().splitlines()] if at.exists() else []
         if state == "GATE_B_EVAL":
             patch = subprocess.run(["git", "diff", "--binary", rootc, runner.branch(key)], cwd=repo,
                                    capture_output=True, text=True).stdout

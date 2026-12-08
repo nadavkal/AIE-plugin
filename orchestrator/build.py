@@ -361,7 +361,8 @@ def build(c, t):
             tail = v.get("tail", "")
             if v["status"] != "passing":
                 problems.append(f"repro test still {v['status']}")
-        if not problems and out.get("test_args") and _new_failures(c, wt, shlex.split(out["test_args"])):
+        broke = ""
+        if not problems and out.get("test_args") and (broke := _new_failures(c, wt, shlex.split(out["test_args"]))):
             problems.append("existing tests the agent ran now fail")
         if not problems and c.single_review:
             plan_md = Path(c.repo, ".sdlc", t.key, "plan.md")
@@ -396,6 +397,9 @@ def build(c, t):
                 f.write(json.dumps({"attempt": attempt, "pass": ok, "reasons": reasons}) + "\n")
             if not ok:
                 problems.append("a reviewer rejected it: " + "; ".join(reasons))
+        with open(Path(c.repo, ".sdlc", t.key, "attempts.jsonl"), "a") as f:  # every attempt's problems, a repaired one too
+            f.write(json.dumps({"attempt": attempt, "problems": problems,
+                                "new_failures": sorted(routed._failures(broke) or []) or broke[-800:]}) + "\n")
         if not problems:
             break
         if not c.single_review:
@@ -497,9 +501,17 @@ def _new_failures(c, wt, args) -> str:
     finally:
         runner.git(wt, "stash", "pop", "-q")
     before = routed._failures(out0)
+    if rc0 != 0 and after is None and before is None and (n := _judged(out)) is not None and (n0 := _judged(out0)) is not None:
+        return out if n > n0 else ""  # non-pytest repos (judge.sh): no ids, so compare failed counts
     if rc0 == 0 or after is None or before is None:
         return out if (rc0 == 0 or after is None) else ""  # unreadable ids: a failure that was not there before counts
     return out if set(after) - set(before) else ""
+
+
+def _judged(out):
+    """Failed-test count from the last `AIE-VERDICT <v> N tests parsed, M failed` line, else None."""
+    m = re.findall(r"^AIE-VERDICT \w+ \d+ tests parsed, (\d+) failed", out, re.M)
+    return int(m[-1]) if m else None
 
 
 def issue_updated(c, key):
