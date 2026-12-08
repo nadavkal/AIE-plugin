@@ -301,3 +301,5 @@ def test_trace_rules_reach_the_builder_and_the_reviewer_and_every_review_is_logg
     assert any("re-export" in p for p in prompts) and "observed run output" in seen[0]
     log = [json.loads(l) for l in (repo / ".sdlc" / "B-1" / "reviews.jsonl").read_text().splitlines()]
     assert [(r["attempt"], r["pass"]) for r in log] == [(1, False), (2, True)]
+    tries = [json.loads(l) for l in (repo / ".sdlc" / "B-1" / "attempts.jsonl").read_text().splitlines()]
+    assert [(r["attempt"], bool(r["problems"])) for r in tries] == [(1, True), (2, False)]
