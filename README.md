@@ -1,8 +1,8 @@
 # AIE plugin
 
-An agentic software delivery pipeline, packaged as a Claude Code plugin. It takes a ticket, asks a human about what is unclear, reproduces the bug or plans the feature, and builds the change as small checked tasks, each on the cheapest model that can do it.
+An agentic software delivery pipeline, packaged as a Claude Code plugin. It takes a ticket, asks for clarification when needed, reproduces bugs, and plans and builds the change in a Git worktree.
 
-Status: research prototype. It runs end to end on benchmarks (SWE-bench Pro, Ambig-SWE) against mock Jira, Slack and GitHub. Live connector writes, real PRs and deployment are not built yet.
+Status: research prototype. The CLI can take a ticket through clarification, planning, and a local fix commit. Connector methods are implemented, and Jira reads have been verified live. Connector writes still need live verification. Real PR creation, deployment, and monitoring are pending.
 
 ## How it works
 
@@ -21,7 +21,7 @@ Status: research prototype. It runs end to end on benchmarks (SWE-bench Pro, Amb
    - an Opus review passes it (the reviewer also sees the ticket, the plan's keep list, and rejects tests that expect values the ticket contradicts).
 
    A failed task gets one retry, then moves up the ladder (haiku → sonnet → opus). A run that times out or hits the turn cap moves up straight away. A ticket gets at most 2 builds and $15 over its life.
-5. **Gate B.** A scout decides whether the change can ship without a human (not wired yet).
+5. **Gate B.** A scout records whether the change would qualify for automatic shipping. It runs in shadow mode and logs the result locally.
 
 ## Safety
 
@@ -64,9 +64,8 @@ The ladder in `routing.json` is Claude-only (your Claude Code login). Gateway ru
 
 ## Results so far
 
-SWE-bench Pro, Python instances, official grader:
-- 50 instances not used for tuning, first try: 27 of 50 resolved (54%), on the earlier DeepSeek-first ladder.
-- 20 instances used for tuning, after re-runs: 18 of 20.
-- Paired run on 24 fresh instances (2026-12-07): single Sonnet build 17, routed build 14.
+**SWE-bench Pro:** The current review rules resolved **36/50 Python tasks (72%)**, versus **34/50 (68%)** with the previous rules on the same tasks. The tasks were new to the pipeline, and the repositories had been used for tuning. Ten tasks changed outcomes between the two runs, so the two-task difference is inconclusive.
 
-Most misses fail hidden-test details the ticket does not state, or change behaviour the ticket never asked to change. About a third of tasks flip outcome run to run, so small gaps are noise. Run log and root causes: [docs/results.md](docs/results.md); known limits: `CLAUDE.md`.
+**Ambig-SWE clarification:** Gate A asked questions on **12/12 underspecified tickets**. In a separate control where simulated replies supplied no useful information, **0/12** advanced to planning. This test measured readiness decisions.
+
+The separate held-out SWE-bench Pro run on Go, JavaScript, and TypeScript repositories has no final score yet. See the [benchmark log](docs/results.md) for earlier runs, reruns, and failure analysis.
