@@ -134,3 +134,22 @@ review passed (6cc9744 did 1 of ~8 requirements; 811093f left out two interface 
 (d6d2251) failed on a ticket line that paraphrases integration-test debug output, plus findings the reviewer itself
 called minor. About 12 of 15 cannot be fixed without the hidden tests. Rules for the other 3 and the reject are behind
 `Ctx.trace_rules` (off), measured paired in held50.
+
+## held50 (2026-12-08, d1e7aa6, 50 never-run Python tasks, two arms paired)
+
+New tasks, but the repos were tuned on: not the held-out set. Every task passed the gold/empty check, so n = 50.
+
+| arm | resolved | built, not resolved | rejected | timeout | cost | minutes | first review FAIL | rejects that would resolve |
+|---|---|---|---|---|---|---|---|---|
+| single-sonnet (default) | 34 | 11 | 4 | 1 | $32.81 | 258 | 7 | 2 of 4 |
+| single-trace (`trace_rules`) | 36 | 11 | 3 | 0 | $32.59 | 227 | 3 | 2 of 3 |
+
+- Bar (single-trace >= single-sonnet): met, 36 vs 34. `trace_rules` is on by default. 10 tasks flipped (6 up, 4 down):
+  a 2-task gap is noise, so read this as "no worse, at the same cost", not as a gain.
+- 34/50 is the default's number on new tasks from these repos. fresh50f's 30/50 was on different tasks.
+- The trace arm failed the first review half as often (3 vs 7). Its 2 wrong rejects (qutebrowser 44e6419, openlibrary
+  308a35d) came from the mechanical check "existing tests the agent ran now fail", not the reviewer: the ticket
+  changes behaviour those tests pinned. Both resolved in the other arm.
+- single-sonnet's wrong rejects were the reviewer: ansible 164881d (asked to keep a deprecated class the ticket says to
+  stop using) and openlibrary 5899980 (first asked to keep a method, then rejected the alias the repair added).
+- The review-timeout fix fired once (openlibrary 9bdfd29, attempt 1): the build went on to its repair instead of crashing.

@@ -77,3 +77,5 @@ Result (2026-12-07): fresh50f 30/50 (fresh50 26), cost $36 vs $38, 316 vs 410 mi
 - `single-trace` = the same plus `Ctx.trace_rules` (from the fresh50f miss trace: keep a moved public name importable, do every requirement, observed-output ticket lines and the reviewer's own minor findings are not FAILs on their own).
 - Bar: `trace_rules` goes on by default only if `single-trace` resolves at least as many as `single-sonnet`. Otherwise it stays off. n=50: ±2 is noise; expected gain is small (about 3 of 15 traced misses were addressable).
 - Read, not a bar: rejects per arm and how many would have resolved (`rejected_grade`); first-review verdicts (`reviews` in the row).
+
+Result (2026-12-08): single-sonnet 34/50, single-trace 36/50 at the same cost ($33) and less time. Bar met: `trace_rules` is on by default. 6 up, 4 down: noise-sized. Both of the trace arm's wrong rejects came from the "existing tests the agent ran now fail" check, not the reviewer. Details: `docs/results.md`.
